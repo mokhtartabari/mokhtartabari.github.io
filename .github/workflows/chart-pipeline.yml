@@ -177,6 +177,29 @@ jobs:
           cd canadianeconomy
           Rscript code/qa_charts.R ${{ inputs.analysis_dir }} | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Geometry QA: catches what the design-system lint cannot — a label printed
+      # across the bars, two labels stacked on each other, a value tucked under its
+      # own dot, text struck through by a rule. See canadianeconomy/code/qa_geometry.R.
+      #
+      # REPORTING ONLY for now. The check is green on every chart that could be
+      # rendered and linted locally (20 of them), but the remaining published charts
+      # have only ever been checked in their pre-fix form. Blocking on the first run
+      # would risk failing a release at 08:30 on a chart nobody has looked at yet.
+      # Let it report across one full cycle of all eight topics; once that is clean,
+      # make it a gate by adding QA_GEOMETRY_STRICT=1 to the env below — the script
+      # already exits 1 in that mode.
+      - name: QA geometry lint (reporting only — see note before making it a gate)
+        continue-on-error: true
+        env:
+          # Via env rather than inlined into run:. This input is a workflow_call
+          # parameter hardcoded by each caller, not attacker-controlled event data,
+          # but keeping interpolation out of the shell is the safer habit.
+          ANALYSIS_DIR: ${{ inputs.analysis_dir }}
+        run: |
+          set -o pipefail
+          cd canadianeconomy
+          Rscript code/qa_geometry.R "figures/$ANALYSIS_DIR" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Commit outputs
         run: |
           git config --local user.email "action@github.com"
