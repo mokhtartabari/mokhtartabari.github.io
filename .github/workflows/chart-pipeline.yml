@@ -277,6 +277,35 @@ jobs:
               labels: ['data-ready', 'auto-generated', 'needs-review']
             });
 
+      # Telegram goes through the orchestrator rather than direct: TELEGRAM_BOT_TOKEN
+      # and TELEGRAM_CHAT_ID live there and nowhere else, and copying them into
+      # eight data-viz repos would be eight more places to rotate them. This just
+      # reports what failed; the orchestrator decides how to reach you.
+      #
+      # A chart that fails is dropped from charts-manifest.json, so it disappears
+      # from the site rather than showing something stale. That is the intended
+      # behaviour, but it is silent from the reader's side — hence the ping.
+      - name: Notify Telegram of failure (via orchestrator)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+          TOPIC: ${{ inputs.topic }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -f .failed-charts ]; then
+            CHARTS=$(paste -sd', ' .failed-charts)
+            REASON="charts dropped from the site: ${CHARTS}"
+          else
+            REASON="pipeline failed before charts were evaluated"
+          fi
+          # jq -n builds the JSON so a chart name can never break out of the
+          # payload, and every value arrives as an argument rather than inline.
+          jq -n --arg t "$TOPIC" --arg r "$REASON" --arg u "$RUN_URL" \
+            '{event_type:"pipeline-failure", client_payload:{topic:$t, reason:$r, run_url:$u}}' \
+            > /tmp/dispatch.json
+          gh api -X POST /repos/mokhtartabari/content-machine-orchestrator/dispatches \
+            --input /tmp/dispatch.json || echo "::warning::Telegram dispatch failed; run is still marked failed"
+
       - name: Notify on failure
         if: failure()
         uses: actions/github-script@v7
