@@ -27,6 +27,11 @@ on:
         description: "figures/<dir> the topic's scripts write to (e.g. trade_analysis)"
         required: true
         type: string
+      code_ref:
+        description: "canadianeconomy branch/tag to render from. Empty = default branch. For trialling chart changes before merging, and for exercising failure paths without breaking main."
+        required: false
+        type: string
+        default: ""
       statcan_table:
         description: "StatCan productId for the network preflight; empty skips it (keyless topics like rates)"
         required: false
@@ -96,8 +101,13 @@ jobs:
         # GITHUB_TOKEN can't read other private repos.
         env:
           WEBSITE_PAT: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+          CODE_REF: ${{ inputs.code_ref }}
         run: |
-          git clone --depth 1 "https://x-access-token:${WEBSITE_PAT}@github.com/mokhtartabari/canadianeconomy" canadianeconomy
+          # --branch is omitted when CODE_REF is empty, so the default branch is
+          # still what every scheduled release renders from.
+          git clone --depth 1 ${CODE_REF:+--branch "$CODE_REF"} \
+            "https://x-access-token:${WEBSITE_PAT}@github.com/mokhtartabari/canadianeconomy" canadianeconomy
+          echo "rendering from canadianeconomy@$(git -C canadianeconomy rev-parse --short HEAD)${CODE_REF:+ ($CODE_REF)}"
 
       # Self-hosted runners run as background services with NO terminal, so the
       # sudo prompts that setup-r's macOS R/gfortran installers need fail with
