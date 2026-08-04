@@ -44,9 +44,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npx astro check
-
       - name: Build site (includes fetching data)
         env:
           GH_PAT: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
@@ -55,6 +52,12 @@ jobs:
           # No PUBLIC_ADMIN_PASSCODE: /admin is a dev-only route and is not built
           # for production — see src/pages/admin/[...path].astro.
         run: npm run build
+
+      # Must run AFTER the build: the chart manifests it imports are gitignored
+      # and written by prebuild, so on a fresh checkout they do not exist yet.
+      # Still gates the deploy, since the artifact upload is below.
+      - name: Typecheck
+        run: npx astro check
 
       - name: Render CV PDF (auto-generated from site data)
         run: |
