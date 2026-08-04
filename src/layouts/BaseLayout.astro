@@ -132,6 +132,18 @@ const extraLd = jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [];
     </script>
 
     <ClientRouter />
+
+    <!-- Site-wide pageviews. astro:page-load covers the initial render AND every
+         ClientRouter swap, so this fires exactly once per route view; calling it
+         inline as well would double-count. -->
+    <script>
+      import { logPageView } from "~/utils/analytics";
+      const SB_URL = import.meta.env.PUBLIC_SUPABASE_URL;
+      const SB_KEY = import.meta.env.PUBLIC_SUPABASE_ANON_KEY;
+      document.addEventListener("astro:page-load", () => {
+        logPageView(SB_URL, SB_KEY);
+      });
+    </script>
   </head>
   <body class="min-h-screen flex flex-col">
     <a
