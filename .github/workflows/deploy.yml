@@ -59,7 +59,12 @@ jobs:
       - name: Typecheck
         run: npx astro check
 
+      # Non-blocking: the CV is regenerated from site data on every deploy, but a
+      # Chromium/Playwright hiccup should not stop a prose-only change from
+      # shipping. dist/ still gets the tracked public/files/cv.pdf, so the
+      # /files/cv.pdf link stays alive on the previous render.
       - name: Render CV PDF (auto-generated from site data)
+        continue-on-error: true
         run: |
           npx playwright install --with-deps chromium
           npm run build:cv

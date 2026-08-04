@@ -7,13 +7,18 @@
  * prints a Letter-size PDF. Because /cv is generated from the site's own data,
  * the PDF regenerates on every build → the CV auto-updates with the website.
  *
- * Local (this repo): Chromium is found automatically via PLAYWRIGHT_BROWSERS_PATH.
- * CI: `npx playwright install chromium` first (see deploy.yml).
+ * Chromium resolution is left to Playwright, which already honours
+ * PLAYWRIGHT_BROWSERS_PATH. CI runs `npx playwright install chromium` first.
+ *
+ * Private copy (includes the phone number):
+ *   CV_INCLUDE_PHONE=1 CV_OUT=~/cv-private.pdf npm run build && npm run build:cv
+ * In that mode this script writes ONLY to CV_OUT and refuses to touch the
+ * published PDFs, so a private render can never be deployed or committed.
  */
 import http from "node:http";
 import { readFile, mkdir, copyFile } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
-import { join, extname, resolve } from "node:path";
+import { join, extname, resolve, dirname } from "node:path";
 
 const DIST = resolve("dist");
 const OUT_DIST = join(DIST, "files", "cv.pdf");
@@ -52,38 +57,45 @@ function serve(rootDir) {
 
 const { chromium } = await import("playwright");
 
-// Prefer a pre-installed Chromium (this environment ships one and blocks re-downloads);
-// fall back to Playwright's managed browser (e.g. after `npx playwright install chromium` in CI).
-function findChromium() {
-  const base = process.env.PLAYWRIGHT_BROWSERS_PATH;
-  if (base && existsSync(base)) {
-    for (const d of require("node:fs").readdirSync(base)) {
-      if (!d.startsWith("chromium-")) continue;
-      const p = join(base, d, "chrome-linux", "chrome");
-      if (existsSync(p)) return p;
-    }
+// The private build must never land on a path that gets published.
+const includePhone = process.env.CV_INCLUDE_PHONE === "1";
+const privateOut = process.env.CV_OUT ? resolve(process.env.CV_OUT) : null;
+if (includePhone) {
+  if (!privateOut) {
+    console.error("build-cv: CV_INCLUDE_PHONE=1 requires CV_OUT=<path outside dist/ and public/>.");
+    process.exit(1);
   }
-  return undefined;
+  if (privateOut.startsWith(DIST) || privateOut.startsWith(resolve("public"))) {
+    console.error(`build-cv: refusing to write a phone-bearing CV to a published path (${privateOut}).`);
+    process.exit(1);
+  }
 }
-import { createRequire } from "node:module";
-const require = createRequire(import.meta.url);
-const executablePath = findChromium();
+
+// Fail loudly instead of printing a 404 page to PDF — page.goto() does not throw
+// on a 404, so a stale or missing build would silently overwrite the real CV.
+if (!existsSync(join(DIST, "cv", "index.html"))) {
+  console.error("build-cv: dist/cv/index.html is missing — run `npm run build` first.");
+  process.exit(1);
+}
 
 const server = await serve(DIST);
 const port = server.address().port;
 const url = `http://127.0.0.1:${port}/cv`;
 console.log(`build-cv: serving dist on ${port}, rendering ${url}`);
 
-const browser = await chromium.launch(executablePath ? { executablePath } : {});
-if (executablePath) console.log(`build-cv: using Chromium at ${executablePath}`);
+const browser = await chromium.launch();
 try {
   const page = await browser.newPage();
-  await page.goto(url, { waitUntil: "networkidle", timeout: 60000 });
+  const response = await page.goto(url, { waitUntil: "networkidle", timeout: 60000 });
+  if (!response || !response.ok()) {
+    throw new Error(`/cv returned HTTP ${response ? response.status() : "no response"} — refusing to PDF an error page.`);
+  }
   // Ensure web fonts are fully applied before printing.
   try { await page.evaluate(() => document.fonts && document.fonts.ready); } catch {}
-  await mkdir(join(DIST, "files"), { recursive: true });
+  const target = includePhone ? privateOut : OUT_DIST;
+  await mkdir(dirname(target), { recursive: true });
   await page.pdf({
-    path: OUT_DIST,
+    path: target,
     format: "Letter",
     printBackground: true,
     preferCSSPageSize: true,
@@ -94,10 +106,16 @@ try {
     await page.screenshot({ path: process.env.CV_PREVIEW, fullPage: true });
     console.log(`build-cv: preview → ${process.env.CV_PREVIEW}`);
   }
-  // Keep a copy in public/ too, so `astro dev`/previews and the source tree have it.
-  await mkdir(resolve("public", "files"), { recursive: true });
-  await copyFile(OUT_DIST, OUT_PUBLIC);
-  console.log(`build-cv: wrote ${OUT_DIST} and ${OUT_PUBLIC}`);
+  if (includePhone) {
+    console.log(`build-cv: PRIVATE copy (includes phone) → ${privateOut}`);
+    console.log("build-cv: published PDFs deliberately left untouched.");
+  } else {
+    // The tracked public/ copy is the fallback that keeps /files/cv.pdf alive if
+    // this step fails in CI (deploy.yml marks it continue-on-error).
+    await mkdir(resolve("public", "files"), { recursive: true });
+    await copyFile(OUT_DIST, OUT_PUBLIC);
+    console.log(`build-cv: wrote ${OUT_DIST} and ${OUT_PUBLIC}`);
+  }
 } finally {
   await browser.close();
   server.close();
