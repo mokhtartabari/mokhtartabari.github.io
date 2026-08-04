@@ -517,7 +517,7 @@ function inlineSvg(chart: ChartEntry): string | null {
 </style>
 
 <script>
-  import { logChartEvent } from "~/utils/analytics";
+  import { logChartEvent, isInternal } from "~/utils/analytics";
 
   // ── Supabase Analytics Setup ─────────────────────────────────────────
   const supabaseUrl = import.meta.env.PUBLIC_SUPABASE_URL;
@@ -577,13 +577,13 @@ function inlineSvg(chart: ChartEntry): string | null {
   };
 
   const recordMetric = async (card: HTMLElement, metric: "views" | "downloads") => {
-    if (localStorage.getItem("exclude_analytics") === "true") {
-      return;
-    }
     const slug = card.dataset.slug;
     if (!slug || !supabaseUrl || !supabaseAnonKey) return;
 
+    // Internal traffic is still logged — flagged, so the dashboard can separate
+    // it — but it must never reach the public counters behind the badges.
     logChartEvent(supabaseUrl, supabaseAnonKey, slug, metric);
+    if (isInternal()) return;
 
     const stat = localStats.get(slug) || { slug, views: 0, downloads: 0 };
     if (metric === "views") stat.views++;

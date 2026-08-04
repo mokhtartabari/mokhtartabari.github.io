@@ -25,6 +25,13 @@ const chartCatalog = allManifests.flatMap((m: any) =>
 const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
 ---
 
+<style is:global>
+  /* Validated categorical slots 1–2. Dark values are the palette's own dark
+     steps, chosen against the dark card surface — not a lightened flip. */
+  #overview-panel { --ov-s1: #2a78d6; --ov-s2: #eb6834; }
+  :root.dark #overview-panel { --ov-s1: #3987e5; --ov-s2: #d95926; }
+</style>
+
 <BaseLayout title="Admin Dashboard" description="Site analytics, subscriber list, and user feedback.">
   <div class="container-wide py-12 min-h-[80vh] flex flex-col">
     <!-- Passcode Gate Screen -->
@@ -142,55 +149,186 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
         </div>
 
         <!-- 1. OVERVIEW PANEL -->
-        <div class="panel hidden space-y-6">
-          <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <!-- Metric Card 1 -->
-            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-2 shadow-sm">
-              <span class="text-xs font-medium text-muted uppercase tracking-wider">Total Views</span>
-              <p id="stat-views" class="font-serif text-3xl font-semibold">0</p>
+        <div class="panel hidden space-y-6" id="overview-panel">
+
+          <!-- Controls: one row above the charts -->
+          <div class="flex flex-wrap items-center gap-3 justify-between">
+            <div class="inline-flex rounded-xl border border-default bg-elevated p-1" role="group" aria-label="Date range">
+              {[["7","7 days"],["30","30 days"],["90","90 days"],["all","All time"]].map(([v,label],i) => (
+                <button
+                  data-range={v}
+                  aria-pressed={i === 1 ? "true" : "false"}
+                  class="ov-range px-3 py-1.5 rounded-lg text-xs font-medium transition-colors aria-pressed:bg-accent-600 aria-pressed:text-white text-muted hover:text-fg"
+                >{label}</button>
+              ))}
             </div>
-            <!-- Metric Card 2 -->
-            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-2 shadow-sm">
-              <span class="text-xs font-medium text-muted uppercase tracking-wider">Total Downloads</span>
-              <p id="stat-downloads" class="font-serif text-3xl font-semibold">0</p>
+            <label class="inline-flex items-center gap-2 text-xs text-muted cursor-pointer">
+              <input type="checkbox" id="ov-include-internal" class="rounded border-default" />
+              Include my own traffic
+            </label>
+          </div>
+
+          <p id="ov-notice" class="hidden text-xs rounded-xl border border-default bg-elevated px-4 py-3 text-muted"></p>
+
+          <!-- KPI tiles -->
+          <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-4" id="ov-kpis"></div>
+
+          <!-- Traffic over time -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-2">
+              <h2 class="font-serif text-lg font-semibold">Traffic over time</h2>
+              <div class="flex items-center gap-4 text-xs text-muted" id="ov-trend-legend"></div>
             </div>
-            <!-- Metric Card 3 -->
-            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-2 shadow-sm">
-              <span class="text-xs font-medium text-muted uppercase tracking-wider">Conversion Rate</span>
-              <p id="stat-conversion" class="font-serif text-3xl font-semibold">0.0%</p>
+            <div id="ov-trend" class="relative"></div>
+          </div>
+
+          <!-- Where viewers were, day by day -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-3">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Viewer locations over time</h2>
+                <p class="text-xs text-muted">One row per place, one column per day. Darker = more views.</p>
+              </div>
+              <div class="inline-flex rounded-xl border border-default p-1" role="group" aria-label="Location detail">
+                {[["city","City"],["region","Region"],["country","Country"]].map(([v,label],i) => (
+                  <button
+                    data-geo={v}
+                    aria-pressed={i === 0 ? "true" : "false"}
+                    class="ov-geo-level px-3 py-1.5 rounded-lg text-xs font-medium transition-colors aria-pressed:bg-accent-600 aria-pressed:text-white text-muted hover:text-fg"
+                  >{label}</button>
+                ))}
+              </div>
             </div>
-            <!-- Metric Card 4 -->
-            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-2 shadow-sm">
-              <span class="text-xs font-medium text-muted uppercase tracking-wider">Active Subscribers</span>
-              <p id="stat-subscribers" class="font-serif text-3xl font-semibold">0</p>
+            <div id="ov-geo-timeline" class="relative overflow-x-auto"></div>
+            <div id="ov-geo-scale" class="flex items-center gap-2 text-[11px] text-muted"></div>
+          </div>
+
+          <div class="grid lg:grid-cols-2 gap-6">
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <h2 class="font-serif text-lg font-semibold">Most-visited pages</h2>
+              <div id="ov-pages"></div>
+            </div>
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <h2 class="font-serif text-lg font-semibold">How they arrived</h2>
+              <div id="ov-referrers"></div>
             </div>
           </div>
 
-          <div class="grid lg:grid-cols-12 gap-6">
-            <!-- Traffic chart log -->
-            <div class="lg:col-span-8 p-6 rounded-2xl border border-default bg-elevated space-y-4">
-              <h2 class="font-serif text-lg font-semibold">Activity Feed</h2>
-              <div class="h-64 flex flex-col justify-between" id="activity-chart">
-                <!-- Simple bar representation -->
-                <div class="flex-1 flex items-end justify-between gap-2 border-b border-default pb-2 h-48" id="activity-chart-bars">
-                  <span class="text-muted text-xs w-full text-center py-16">Loading metrics...</span>
-                </div>
-                <div class="flex justify-between text-[10px] text-muted pt-2" id="activity-chart-labels"></div>
+          <div class="grid lg:grid-cols-2 gap-6">
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <h2 class="font-serif text-lg font-semibold">Where they are</h2>
+              <div id="ov-geo"></div>
+            </div>
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <h2 class="font-serif text-lg font-semibold">What they use</h2>
+              <div id="ov-tech"></div>
+            </div>
+          </div>
+
+          <!-- Are people coming back? -->
+          <div class="grid lg:grid-cols-2 gap-6">
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">New vs returning</h2>
+                <p class="text-xs text-muted">A visitor is "returning" once they have been seen on an earlier day.</p>
+              </div>
+              <div class="flex items-center gap-4 text-xs text-muted" id="ov-nr-legend"></div>
+              <div id="ov-newret" class="relative"></div>
+            </div>
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Retention by cohort</h2>
+                <p class="text-xs text-muted">Of the people first seen in a given week, the share back in later weeks.</p>
+              </div>
+              <div id="ov-cohort" class="overflow-x-auto"></div>
+            </div>
+          </div>
+
+          <!-- The intersection: who, from where, how often, over time -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-3">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">New &amp; returning by place, over time</h2>
+                <p class="text-xs text-muted">
+                  One panel per place, same axes throughout so panels are comparable.
+                  Frequency is sessions per visitor. Uses the location detail selected above.
+                </p>
+              </div>
+              <div class="flex items-center gap-4 text-xs text-muted" id="ov-sm-legend"></div>
+            </div>
+            <div id="ov-smallmult" class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4"></div>
+          </div>
+
+          <!-- What is changing, rather than what is biggest -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-3">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Risers &amp; fallers</h2>
+                <p class="text-xs text-muted" id="ov-movers-sub"></p>
+              </div>
+              <div class="inline-flex rounded-xl border border-default p-1" role="group" aria-label="Movers dimension">
+                {[["path","Pages"],["place","Locations"],["referrer","Referrers"]].map(([v,label],i) => (
+                  <button
+                    data-mover={v}
+                    aria-pressed={i === 0 ? "true" : "false"}
+                    class="ov-mover px-3 py-1.5 rounded-lg text-xs font-medium transition-colors aria-pressed:bg-accent-600 aria-pressed:text-white text-muted hover:text-fg"
+                  >{label}</button>
+                ))}
               </div>
             </div>
+            <div id="ov-movers" class="grid sm:grid-cols-2 gap-x-8 gap-y-2"></div>
+          </div>
 
-            <!-- Pipeline Runs Log -->
-            <div class="lg:col-span-4 p-6 rounded-2xl border border-default bg-elevated space-y-4 flex flex-col">
-              <div class="flex items-center justify-between">
-                <h2 class="font-serif text-lg font-semibold">Pipeline Runs</h2>
-                <span class="inline-flex items-center gap-1.5 font-medium text-emerald-500 text-xs">
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  Active
-                </span>
+          <!-- When they read, and how the map filled in -->
+          <div class="grid lg:grid-cols-2 gap-6">
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">When they read</h2>
+                <p class="text-xs text-muted" id="ov-rhythm-sub"></p>
               </div>
-              <div id="pipeline-logs-list" class="space-y-3.5 max-h-[260px] overflow-y-auto pr-1 no-scrollbar flex-grow">
-                <div class="text-center py-12 text-muted text-xs">Loading pipeline logs...</div>
+              <div id="ov-rhythm" class="overflow-x-auto"></div>
+            </div>
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Reach over time</h2>
+                <p class="text-xs text-muted">When each place first appeared, newest first.</p>
               </div>
+              <div id="ov-firstseen" class="space-y-1.5 max-h-[300px] overflow-y-auto pr-1"></div>
+            </div>
+          </div>
+
+          <!-- How they move through the site -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div>
+              <h2 class="font-serif text-lg font-semibold">Session journeys</h2>
+              <p class="text-xs text-muted">Reconstructed per session, in order. Single-page sessions count as an exit from their entry page.</p>
+            </div>
+            <div class="grid lg:grid-cols-3 gap-6">
+              <div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">Entry pages</p><div id="ov-entry"></div></div>
+              <div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">Exit pages</p><div id="ov-exit"></div></div>
+              <div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">Most common steps</p><div id="ov-steps"></div></div>
+            </div>
+          </div>
+
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-2">
+              <h2 class="font-serif text-lg font-semibold">Chart engagement</h2>
+              <span class="text-xs text-muted">views recorded when a chart is on screen for 1.5s</span>
+            </div>
+            <div id="ov-charts"></div>
+          </div>
+
+          <!-- Pipeline health kept from the old Overview -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="font-serif text-lg font-semibold">Pipeline Runs</h2>
+              <span class="inline-flex items-center gap-1.5 font-medium text-emerald-500 text-xs">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                Active
+              </span>
+            </div>
+            <div id="pipeline-logs-list" class="space-y-3.5 max-h-[260px] overflow-y-auto pr-1 no-scrollbar">
+              <div class="text-center py-12 text-muted text-xs">Loading pipeline logs...</div>
             </div>
           </div>
         </div>
@@ -628,18 +766,700 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
   };
 
 
+  // ===================== OVERVIEW =====================
+  // Charts are hand-rolled SVG: this page has no charting dependency and adding
+  // one for six small figures is not worth the bundle. Palette slots come from
+  // the validated categorical set (blue/orange), which clears CVD separation and
+  // the normal-vision floor against both the light and dark card surfaces.
+  const S1 = "var(--ov-s1)";
+  const S2 = "var(--ov-s2)";
+
+  let ovRange: string = "30";
+  let ovIncludeInternal = false;
+  let ovCache: { pv: any[]; ce: any[]; subs: number } | null = null;
+
+  const cutoffISO = () => {
+    if (ovRange === "all") return null;
+    const d = new Date();
+    d.setDate(d.getDate() - Number(ovRange));
+    return d.toISOString();
+  };
+
+  const dayKey = (iso: string) => new Date(iso).toISOString().slice(0, 10);
+  const nf = (n: number) => n.toLocaleString();
+
+  const tally = (rows: any[], field: string, fallback = "Unknown") => {
+    const m = new Map<string, number>();
+    for (const r of rows) {
+      const k = (r[field] || fallback) as string;
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  };
+
+  // Horizontal bars. Value labels are always visible — that is the relief the
+  // palette validator requires for the lower-contrast slots, and it means the
+  // reader never has to judge length alone.
+  const barList = (rows: [string, number][], limit = 8) => {
+    if (!rows.length) return `<p class="text-sm text-muted py-6 text-center">No data in this range.</p>`;
+    const top = rows.slice(0, limit);
+    const max = Math.max(...top.map((r) => r[1])) || 1;
+    const total = rows.reduce((n, r) => n + r[1], 0);
+    return `<div class="space-y-2.5">${top.map(([label, n]) => {
+      const pct = Math.round((n / max) * 100);
+      const share = total ? ((n / total) * 100).toFixed(1) : "0.0";
+      return `<div class="space-y-1" title="${escH(label)}: ${nf(n)} (${share}%)">
+        <div class="flex items-baseline justify-between gap-3 text-xs">
+          <span class="truncate text-fg">${escH(label)}</span>
+          <span class="tabular-nums text-muted shrink-0">${nf(n)}<span class="opacity-60"> · ${share}%</span></span>
+        </div>
+        <div class="h-2 rounded-full bg-ink-200/60 dark:bg-ink-800 overflow-hidden">
+          <div class="h-full rounded-full" style="width:${pct}%;background:${S1}"></div>
+        </div>
+      </div>`;
+    }).join("")}</div>`;
+  };
+
+  // Two-series daily line chart on ONE axis — both series are counts, so a second
+  // scale would be a lie. Crosshair + tooltip on hover.
+  const trendChart = (days: string[], a: number[], b: number[]) => {
+    const W = 720, H = 220, PL = 38, PR = 12, PT = 12, PB = 26;
+    const iw = W - PL - PR, ih = H - PT - PB;
+    const max = Math.max(1, ...a, ...b);
+    const x = (i: number) => PL + (days.length <= 1 ? iw / 2 : (i / (days.length - 1)) * iw);
+    const y = (v: number) => PT + ih - (v / max) * ih;
+    const path = (vals: number[]) => vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+    const ticks = [0, Math.round(max / 2), max].filter((v, i, arr) => arr.indexOf(v) === i);
+
+    return `<svg viewBox="0 0 ${W} ${H}" class="w-full h-[220px]" role="img"
+        aria-label="Daily visitors and pageviews over the selected range">
+      ${ticks.map((t) => `<g>
+        <line x1="${PL}" x2="${W - PR}" y1="${y(t)}" y2="${y(t)}" stroke="currentColor" stroke-opacity=".12"/>
+        <text x="${PL - 8}" y="${y(t) + 4}" text-anchor="end" font-size="10" fill="currentColor" fill-opacity=".55">${t}</text>
+      </g>`).join("")}
+      <path d="${path(b)}" fill="none" stroke="${S2}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="${path(a)}" fill="none" stroke="${S1}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      ${days.map((d, i) => `<g class="ov-pt" data-i="${i}">
+        <line x1="${x(i)}" x2="${x(i)}" y1="${PT}" y2="${PT + ih}" stroke="currentColor" stroke-opacity="0" stroke-width="1"/>
+        <rect x="${x(i) - iw / (days.length * 2 || 1)}" y="${PT}" width="${Math.max(6, iw / (days.length || 1))}" height="${ih}" fill="transparent"/>
+      </g>`).join("")}
+      ${days.map((d, i) => (i === 0 || i === days.length - 1 || i === Math.floor(days.length / 2))
+        ? `<text x="${x(i)}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === days.length - 1 ? "end" : "middle"}"
+             font-size="10" fill="currentColor" fill-opacity=".55">${d.slice(5)}</text>` : "").join("")}
+    </svg>`;
+  };
+
+  // Crosshair + tooltip. Hit targets are full-height columns, far bigger than
+  // the 2px line, so the value is reachable without pixel-hunting.
+  const bindTrendHover = (host: HTMLElement, days: string[], a: number[], b: number[]) => {
+    const svg = host.querySelector("svg");
+    const tip = host.querySelector("#ov-tip") as HTMLElement | null;
+    if (!svg || !tip) return;
+    const groups = Array.from(svg.querySelectorAll<SVGGElement>(".ov-pt"));
+    const hide = () => {
+      tip.classList.add("hidden");
+      groups.forEach((g) => g.querySelector("line")?.setAttribute("stroke-opacity", "0"));
+    };
+    groups.forEach((g) => {
+      g.addEventListener("mouseenter", () => {
+        const i = Number(g.dataset.i);
+        groups.forEach((o) => o.querySelector("line")?.setAttribute("stroke-opacity", o === g ? "0.25" : "0"));
+        tip.innerHTML =
+          `<div class="font-medium mb-0.5">${escH(days[i])}</div>` +
+          `<div class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-sm" style="background:${S1}"></span>${nf(a[i])} visitors</div>` +
+          `<div class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-sm" style="background:${S2}"></span>${nf(b[i])} pageviews</div>`;
+        tip.classList.remove("hidden");
+        const rect = g.getBoundingClientRect();
+        const hostRect = host.getBoundingClientRect();
+        const left = rect.left - hostRect.left + rect.width / 2;
+        tip.style.left = `${Math.min(Math.max(left, 8), hostRect.width - tip.offsetWidth - 8)}px`;
+        tip.style.top = "4px";
+      });
+    });
+    svg.addEventListener("mouseleave", hide);
+  };
+
+  // Sequential ramp: one hue, monotone lightness. Dark mode flips the anchor so
+  // "more" is brighter against a dark surface rather than darker into it.
+  // Steps chosen for even OKLab lightness spacing (gaps ~0.11–0.17), not by eye —
+  // the first pair of the previous dark ramp differed by 0.098 and the low end
+  // read as one flat block.
+  const GEO_STEPS_LIGHT = ["#e0e7ff", "#a5b4fc", "#818cf8", "#4f46e5", "#312e81"];
+  const GEO_STEPS_DARK  = ["#312e81", "#4f46e5", "#818cf8", "#a5b4fc", "#e0e7ff"];
+  let ovGeoLevel: "city" | "region" | "country" = "city";
+
+  // Finest label the row actually supports — "Vancouver, BC · Canada" when the
+  // region is known, gracefully shorter when it is not.
+  const placeLabel = (r: any, level: string) => {
+    const city = r.city && r.city !== "Unknown" ? r.city : "";
+    const region = r.region || r.region_code || "";
+    const country = r.country && r.country !== "Unknown" ? r.country : "";
+    if (level === "country") return country || "Unknown";
+    if (level === "region") return [region, country].filter(Boolean).join(" · ") || country || "Unknown";
+    if (!city) return [region, country].filter(Boolean).join(" · ") || "Unknown";
+    // Many countries use numeric region codes ("Singapore, 01"), and city-states
+    // repeat the city as the region. Neither adds anything — drop them.
+    const code = r.region_code || region;
+    const useful = code && !/^\d+$/.test(code) && code !== city && code !== country;
+    return [[city, useful ? code : ""].filter(Boolean).join(", "), country].filter(Boolean).join(" · ");
+  };
+
+  const renderGeoTimeline = (rows: any[], days: string[]) => {
+    const host = document.getElementById("ov-geo-timeline")!;
+    const scale = document.getElementById("ov-geo-scale")!;
+    if (!rows.length) {
+      host.innerHTML = `<p class="text-sm text-muted py-10 text-center">No located views in this range yet.</p>`;
+      scale.innerHTML = "";
+      return;
+    }
+    const steps = document.documentElement.classList.contains("dark") ? GEO_STEPS_DARK : GEO_STEPS_LIGHT;
+
+    const grid = new Map<string, Map<string, number>>();
+    for (const r of rows) {
+      const place = placeLabel(r, ovGeoLevel);
+      const day = dayKey(r.created_at);
+      if (!grid.has(place)) grid.set(place, new Map());
+      const m = grid.get(place)!;
+      m.set(day, (m.get(day) || 0) + 1);
+    }
+    const places = [...grid.entries()]
+      .map(([p, m]) => [p, [...m.values()].reduce((a, b) => a + b, 0)] as [string, number])
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12);
+    const max = Math.max(1, ...places.flatMap(([p]) => [...grid.get(p)!.values()]));
+    const bucket = (v: number) => (v <= 0 ? -1 : Math.min(steps.length - 1, Math.floor((v / max) * steps.length - 1e-9)));
+
+    const cell = 100 / Math.max(days.length, 1);
+    host.innerHTML = `<div class="min-w-[560px] space-y-1">
+      ${places.map(([place, total]) => {
+        const m = grid.get(place)!;
+        return `<div class="flex items-center gap-3">
+          <span class="w-52 shrink-0 truncate text-xs text-fg" title="${escH(place)}">${escH(place)}</span>
+          <span class="flex-1 flex gap-[2px]">
+            ${days.map((d) => {
+              const v = m.get(d) || 0;
+              const b = bucket(v);
+              const bg = b < 0 ? "transparent" : steps[b];
+              const border = b < 0 ? "border:1px solid currentColor;opacity:.14;" : "";
+              return `<i class="ov-cell block h-4 rounded-[3px]" style="width:${cell}%;background:${bg};${border}"
+                        data-place="${escH(place)}" data-day="${d}" data-v="${v}"></i>`;
+            }).join("")}
+          </span>
+          <span class="w-12 shrink-0 text-right text-xs tabular-nums text-muted">${nf(total)}</span>
+        </div>`;
+      }).join("")}
+      <div class="flex items-center gap-3 pt-1">
+        <span class="w-52 shrink-0"></span>
+        <span class="flex-1 flex justify-between text-[10px] text-muted">
+          <span>${escH(days[0]?.slice(5) ?? "")}</span><span>${escH(days[days.length - 1]?.slice(5) ?? "")}</span>
+        </span>
+        <span class="w-12 shrink-0"></span>
+      </div>
+    </div>`;
+
+    scale.innerHTML = `<span>Fewer</span>${steps
+      .map((c) => `<i class="block w-5 h-3 rounded-[3px]" style="background:${c}"></i>`)
+      .join("")}<span>More · peak ${nf(max)}/day</span>`;
+
+    // Per-cell hover: a heatmap cell is unreadable without one.
+    let tip = document.getElementById("ov-geo-tip") as HTMLElement | null;
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.id = "ov-geo-tip";
+      tip.className = "pointer-events-none fixed hidden z-50 rounded-lg border border-default bg-elevated px-2.5 py-1.5 text-[11px] shadow-lg whitespace-nowrap";
+      document.body.appendChild(tip);
+    }
+    host.querySelectorAll<HTMLElement>(".ov-cell").forEach((c) => {
+      c.addEventListener("mouseenter", (e) => {
+        tip!.innerHTML = `<div class="font-medium">${escH(c.dataset.place || "")}</div>
+          <div class="text-muted">${escH(c.dataset.day || "")} · ${escH(c.dataset.v || "0")} view(s)</div>`;
+        tip!.classList.remove("hidden");
+        tip!.style.left = `${Math.min((e as MouseEvent).clientX + 12, window.innerWidth - 220)}px`;
+        tip!.style.top = `${(e as MouseEvent).clientY + 14}px`;
+      });
+      c.addEventListener("mouseleave", () => tip!.classList.add("hidden"));
+    });
+  };
+
+  // ===================== DYNAMICS =====================
+  // These read movement rather than totals, so they all key off visitor_id /
+  // session_id / created_at rather than counting rows.
+  let ovMover: "path" | "place" | "referrer" = "path";
+
+  const weekKey = (iso: string) => {
+    const d = new Date(iso);
+    const day = (d.getUTCDay() + 6) % 7;               // Monday-start
+    d.setUTCDate(d.getUTCDate() - day);
+    return d.toISOString().slice(0, 10);
+  };
+
+  // First day each visitor was ever seen — from ALL history, not the visible
+  // range, or everyone looks new whenever the range is short.
+  const firstSeenMap = (rows: any[]) => {
+    const m = new Map<string, string>();
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const d = dayKey(r.created_at);
+      const prev = m.get(r.visitor_id);
+      if (!prev || d < prev) m.set(r.visitor_id, d);
+    }
+    return m;
+  };
+
+  const renderNewReturning = (rows: any[], days: string[], firstSeen: Map<string, string>) => {
+    const host = document.getElementById("ov-newret")!;
+    const perDay = new Map<string, { n: Set<string>; r: Set<string> }>();
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const d = dayKey(r.created_at);
+      if (!perDay.has(d)) perDay.set(d, { n: new Set(), r: new Set() });
+      (firstSeen.get(r.visitor_id) === d ? perDay.get(d)!.n : perDay.get(d)!.r).add(r.visitor_id);
+    }
+    const nSeries = days.map((d) => perDay.get(d)?.n.size ?? 0);
+    const rSeries = days.map((d) => perDay.get(d)?.r.size ?? 0);
+    const totalR = rSeries.reduce((a, b) => a + b, 0);
+    const totalN = nSeries.reduce((a, b) => a + b, 0);
+
+    host.innerHTML = totalN + totalR
+      ? trendChart(days, nSeries, rSeries) +
+        `<div id="ov-nr-tip" class="pointer-events-none absolute hidden z-10 rounded-lg border border-default bg-elevated px-2.5 py-1.5 text-[11px] shadow-lg whitespace-nowrap"></div>`
+      : `<p class="text-sm text-muted py-10 text-center">Not enough visitor history yet.</p>`;
+    if (totalN + totalR) {
+      const tipEl = host.querySelector("#ov-nr-tip") as HTMLElement;
+      tipEl.id = "ov-tip";                              // reuse the shared hover binder
+      bindTrendHover(host, days, nSeries, rSeries);
+      tipEl.id = "ov-nr-tip";
+    }
+    const share = totalN + totalR ? ((totalR / (totalN + totalR)) * 100).toFixed(0) : "0";
+    document.getElementById("ov-nr-legend")!.innerHTML =
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S1}"></span>New</span>` +
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S2}"></span>Returning</span>` +
+      `<span class="ml-auto">${share}% of daily visitors are returning</span>`;
+  };
+
+  const renderCohorts = (rows: any[], firstSeen: Map<string, string>) => {
+    const host = document.getElementById("ov-cohort")!;
+    const cohorts = new Map<string, Set<string>>();
+    for (const [vid, first] of firstSeen) cohorts.set(weekKey(first), (cohorts.get(weekKey(first)) ?? new Set()).add(vid));
+
+    const active = new Map<string, Set<string>>();       // `${cohortWeek}|${offset}`
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const first = firstSeen.get(r.visitor_id);
+      if (!first) continue;
+      const cw = weekKey(first);
+      const off = Math.round((Date.parse(weekKey(r.created_at)) - Date.parse(cw)) / 6048e5);
+      if (off < 0) continue;
+      const k = `${cw}|${off}`;
+      active.set(k, (active.get(k) ?? new Set()).add(r.visitor_id));
+    }
+    const weeks = [...cohorts.keys()].sort().slice(-6);
+    if (!weeks.length) { host.innerHTML = `<p class="text-sm text-muted py-10 text-center">No cohorts yet.</p>`; return; }
+    const maxOff = Math.max(1, ...weeks.map((w) => Math.round((Date.now() - Date.parse(w)) / 6048e5)));
+    const cols = Math.min(maxOff + 1, 6);
+    const steps = document.documentElement.classList.contains("dark") ? GEO_STEPS_DARK : GEO_STEPS_LIGHT;
+
+    host.innerHTML = `<table class="w-full text-xs border-separate border-spacing-[2px]">
+      <thead><tr>
+        <th class="text-left font-medium text-muted pb-1">Cohort</th>
+        <th class="text-right font-medium text-muted pb-1 pr-2">People</th>
+        ${Array.from({ length: cols }, (_, i) => `<th class="text-center font-medium text-muted pb-1">W+${i}</th>`).join("")}
+      </tr></thead>
+      <tbody>${weeks.map((w) => {
+        const size = cohorts.get(w)!.size;
+        return `<tr>
+          <td class="text-muted whitespace-nowrap pr-2">${escH(w.slice(5))}</td>
+          <td class="text-right tabular-nums pr-2">${nf(size)}</td>
+          ${Array.from({ length: cols }, (_, i) => {
+            const n = active.get(`${w}|${i}`)?.size ?? 0;
+            const age = Math.round((Date.now() - Date.parse(w)) / 6048e5);
+            if (i > age) return `<td></td>`;
+            const pct = size ? Math.round((n / size) * 100) : 0;
+            const bg = pct === 0 ? "transparent" : steps[Math.min(steps.length - 1, Math.floor((pct / 100) * steps.length - 1e-9))];
+            const border = pct === 0 ? "border:1px solid currentColor;opacity:.14;" : "";
+            return `<td class="text-center rounded-[3px] py-1 tabular-nums" style="background:${bg};${border}"
+                      title="${escH(w)} · week +${i}: ${n} of ${size}">${pct ? pct + "%" : ""}</td>`;
+          }).join("")}
+        </tr>`;
+      }).join("")}</tbody></table>`;
+  };
+
+  const moverKey = (r: any) =>
+    ovMover === "path" ? (r.path || "/") :
+    ovMover === "referrer" ? (r.referrer || "Direct") :
+    placeLabel(r, "city");
+
+  const renderMovers = (rows: any[], cut: string | null) => {
+    const host = document.getElementById("ov-movers")!;
+    const sub = document.getElementById("ov-movers-sub")!;
+    if (!cut || ovRange === "all") {
+      sub.textContent = "Pick a 7, 30 or 90 day range to compare against the period before it.";
+      host.innerHTML = "";
+      return;
+    }
+    const span = Number(ovRange);
+    const prevStart = new Date(); prevStart.setDate(prevStart.getDate() - span * 2);
+    const now = new Map<string, number>(), before = new Map<string, number>();
+    for (const r of rows) {
+      const k = moverKey(r);
+      if (r.created_at >= cut) now.set(k, (now.get(k) || 0) + 1);
+      else if (r.created_at >= prevStart.toISOString()) before.set(k, (before.get(k) || 0) + 1);
+    }
+    sub.textContent = `Last ${span} days vs. the ${span} before.`;
+
+    const keys = new Set([...now.keys(), ...before.keys()]);
+    const moved = [...keys].map((k) => {
+      const a = now.get(k) || 0, b = before.get(k) || 0;
+      return { k, a, b, delta: a - b, pct: b === 0 ? (a > 0 ? Infinity : 0) : ((a - b) / b) * 100 };
+    }).filter((m) => m.delta !== 0);
+
+    const up = moved.filter((m) => m.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 6);
+    const down = moved.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 6);
+
+    // Arrow + explicit numbers, never colour alone.
+    const row = (m: any) => {
+      const rising = m.delta > 0;
+      const tone = rising ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500";
+      const pct = m.pct === Infinity ? "new" : `${m.pct > 0 ? "+" : ""}${m.pct.toFixed(0)}%`;
+      return `<div class="flex items-baseline justify-between gap-3 py-1 border-b border-default/40 text-xs">
+        <span class="truncate text-fg" title="${escH(m.k)}">${escH(m.k)}</span>
+        <span class="shrink-0 tabular-nums ${tone}">${rising ? "▲" : "▼"} ${escH(pct)}
+          <span class="text-muted">(${nf(m.b)}→${nf(m.a)})</span></span>
+      </div>`;
+    };
+    const col = (title: string, items: any[]) =>
+      `<div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-1">${title}</p>${
+        items.length ? items.map(row).join("") : `<p class="text-xs text-muted py-3">Nothing ${title.toLowerCase()}.</p>`}</div>`;
+    host.innerHTML = col("Rising", up) + col("Falling", down);
+  };
+
+  const renderRhythm = (rows: any[]) => {
+    const host = document.getElementById("ov-rhythm")!;
+    const sub = document.getElementById("ov-rhythm-sub")!;
+    if (!rows.length) { host.innerHTML = `<p class="text-sm text-muted py-10 text-center">No visits in this range yet.</p>`; sub.textContent = ""; return; }
+    let localised = 0;
+    const grid = Array.from({ length: 7 }, () => new Array(24).fill(0));
+    for (const r of rows) {
+      let d = new Date(r.created_at);
+      if (r.timezone) {
+        try {
+          // Shift into the visitor's own clock — "when do THEY read" is the question.
+          const s = d.toLocaleString("en-US", { timeZone: r.timezone });
+          d = new Date(s); localised++;
+        } catch { /* unknown zone — leave in UTC */ }
+      }
+      grid[(d.getDay() + 6) % 7][d.getHours()]++;
+    }
+    const max = Math.max(1, ...grid.flat());
+    const steps = document.documentElement.classList.contains("dark") ? GEO_STEPS_DARK : GEO_STEPS_LIGHT;
+    const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    sub.textContent = localised === rows.length
+      ? "Visitor local time."
+      : `Visitor local time where known; UTC for ${nf(rows.length - localised)} older row(s).`;
+
+    host.innerHTML = `<div class="min-w-[420px] space-y-[2px]">
+      ${grid.map((row, di) => `<div class="flex items-center gap-2">
+        <span class="w-8 shrink-0 text-[10px] text-muted">${dayNames[di]}</span>
+        <span class="flex-1 flex gap-[2px]">${row.map((v, h) => {
+          const b = v === 0 ? -1 : Math.min(steps.length - 1, Math.floor((v / max) * steps.length - 1e-9));
+          return `<i class="block h-3.5 flex-1 rounded-[2px]" title="${dayNames[di]} ${String(h).padStart(2, "0")}:00 — ${v} view(s)"
+                    style="background:${b < 0 ? "transparent" : steps[b]};${b < 0 ? "border:1px solid currentColor;opacity:.14;" : ""}"></i>`;
+        }).join("")}</span>
+      </div>`).join("")}
+      <div class="flex items-center gap-2 pt-0.5">
+        <span class="w-8 shrink-0"></span>
+        <span class="flex-1 flex justify-between text-[10px] text-muted"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></span>
+      </div>
+    </div>`;
+  };
+
+  const renderFirstSeen = (rows: any[]) => {
+    const host = document.getElementById("ov-firstseen")!;
+    const first = new Map<string, { day: string; n: number }>();
+    for (const r of rows) {
+      if (!r.city && !r.country) continue;
+      const k = placeLabel(r, "city");
+      const d = dayKey(r.created_at);
+      const cur = first.get(k);
+      if (!cur) first.set(k, { day: d, n: 1 });
+      else { cur.n++; if (d < cur.day) cur.day = d; }
+    }
+    const list = [...first.entries()].sort((a, b) => b[1].day.localeCompare(a[1].day));
+    host.innerHTML = list.length
+      ? list.map(([place, v]) => `<div class="flex items-baseline justify-between gap-3 text-xs border-b border-default/40 py-1">
+          <span class="truncate text-fg" title="${escH(place)}">${escH(place)}</span>
+          <span class="shrink-0 text-muted tabular-nums">${escH(v.day)} · ${nf(v.n)}</span>
+        </div>`).join("")
+      : `<p class="text-sm text-muted py-8 text-center">No located visits yet.</p>`;
+  };
+
+  const renderJourneys = (rows: any[]) => {
+    const bySession = new Map<string, any[]>();
+    for (const r of rows) {
+      if (!r.session_id) continue;
+      if (!bySession.has(r.session_id)) bySession.set(r.session_id, []);
+      bySession.get(r.session_id)!.push(r);
+    }
+    const entry = new Map<string, number>(), exit = new Map<string, number>(), step = new Map<string, number>();
+    for (const [, evs] of bySession) {
+      evs.sort((a, b) => a.created_at.localeCompare(b.created_at));
+      const paths = evs.map((e) => e.path || "/");
+      entry.set(paths[0], (entry.get(paths[0]) || 0) + 1);
+      const last = paths[paths.length - 1];
+      exit.set(last, (exit.get(last) || 0) + 1);
+      for (let i = 1; i < paths.length; i++) {
+        if (paths[i] === paths[i - 1]) continue;      // a reload is not a step
+        const k = `${paths[i - 1]} → ${paths[i]}`;
+        step.set(k, (step.get(k) || 0) + 1);
+      }
+    }
+    const asRows = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1]) as [string, number][];
+    document.getElementById("ov-entry")!.innerHTML = barList(asRows(entry), 6);
+    document.getElementById("ov-exit")!.innerHTML = barList(asRows(exit), 6);
+    document.getElementById("ov-steps")!.innerHTML = barList(asRows(step), 6);
+  };
+
+  // Small multiples: one panel per place, new vs returning over the range.
+  // Every panel shares one y-scale — per-panel scaling would make a place with
+  // 2 visitors look identical to one with 40, which is the whole comparison.
+  const renderSmallMultiples = (rows: any[], days: string[], firstSeen: Map<string, string>) => {
+    const host = document.getElementById("ov-smallmult")!;
+    const legend = document.getElementById("ov-sm-legend")!;
+    legend.innerHTML =
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S1}"></span>New</span>` +
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S2}"></span>Returning</span>`;
+
+    type Cell = { n: Set<string>; r: Set<string> };
+    const byPlace = new Map<string, { days: Map<string, Cell>; visitors: Set<string>; sessions: Set<string>; newV: Set<string>; retV: Set<string> }>();
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const place = placeLabel(r, ovGeoLevel);
+      const d = dayKey(r.created_at);
+      if (!byPlace.has(place)) byPlace.set(place, { days: new Map(), visitors: new Set(), sessions: new Set(), newV: new Set(), retV: new Set() });
+      const p = byPlace.get(place)!;
+      if (!p.days.has(d)) p.days.set(d, { n: new Set(), r: new Set() });
+      const isNew = firstSeen.get(r.visitor_id) === d;
+      (isNew ? p.days.get(d)!.n : p.days.get(d)!.r).add(r.visitor_id);
+      (isNew ? p.newV : p.retV).add(r.visitor_id);
+      p.visitors.add(r.visitor_id);
+      if (r.session_id) p.sessions.add(r.session_id);
+    }
+    if (!byPlace.size) {
+      host.innerHTML = `<p class="text-sm text-muted py-10 text-center col-span-full">No located visitors in this range yet.</p>`;
+      return;
+    }
+
+    const places = [...byPlace.entries()].sort((a, b) => b[1].visitors.size - a[1].visitors.size).slice(0, 8);
+    const shared = Math.max(1, ...places.flatMap(([, p]) =>
+      days.map((d) => Math.max(p.days.get(d)?.n.size ?? 0, p.days.get(d)?.r.size ?? 0))));
+
+    const spark = (vals: number[], colour: string) => {
+      const W = 240, H = 44;
+      const x = (i: number) => (days.length <= 1 ? W / 2 : (i / (days.length - 1)) * W);
+      const y = (v: number) => H - (v / shared) * (H - 4) - 2;
+      return `<path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("")}"
+                fill="none" stroke="${colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    };
+
+    host.innerHTML = places.map(([place, p]) => {
+      const nVals = days.map((d) => p.days.get(d)?.n.size ?? 0);
+      const rVals = days.map((d) => p.days.get(d)?.r.size ?? 0);
+      const freq = p.visitors.size ? (p.sessions.size / p.visitors.size).toFixed(1) : "0.0";
+      const retPct = p.visitors.size ? Math.round((p.retV.size / p.visitors.size) * 100) : 0;
+      return `<div class="rounded-xl border border-default p-3 space-y-1.5">
+        <p class="text-xs font-medium truncate text-fg" title="${escH(place)}">${escH(place)}</p>
+        <svg viewBox="0 0 240 44" class="w-full h-11" role="img"
+             aria-label="${escH(place)}: ${p.newV.size} new and ${p.retV.size} returning visitors over the range">
+          ${spark(rVals, S2)}${spark(nVals, S1)}
+        </svg>
+        <p class="text-[11px] text-muted tabular-nums">
+          ${nf(p.visitors.size)} visitor${p.visitors.size === 1 ? "" : "s"} ·
+          ${escH(freq)} sessions each ·
+          ${retPct}% returning
+        </p>
+      </div>`;
+    }).join("");
+    // Panels share a scale, so say what it is — otherwise the shapes are unanchored.
+    legend.insertAdjacentHTML("beforeend",
+      `<span class="text-muted">peak ${nf(shared)}/day, shared scale</span>`);
+  };
+
+  const kpi = (label: string, value: string, delta: number | null, hint: string) => {
+    const arrow = delta === null ? "" : delta > 0 ? "▲" : delta < 0 ? "▼" : "•";
+    const tone = delta === null || delta === 0 ? "text-muted"
+      : delta > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500";
+    const pct = delta === null ? "vs. previous period unavailable" : `${arrow} ${Math.abs(delta).toFixed(0)}% vs. previous ${ovRange === "all" ? "period" : ovRange + "d"}`;
+    return `<div class="p-6 rounded-2xl border border-default bg-elevated space-y-1.5 shadow-sm">
+      <span class="text-xs font-medium text-muted uppercase tracking-wider">${escH(label)}</span>
+      <p class="font-serif text-3xl font-semibold tabular-nums">${escH(value)}</p>
+      <p class="text-[11px] ${tone}">${escH(pct)}</p>
+      <p class="text-[11px] text-muted">${escH(hint)}</p>
+    </div>`;
+  };
+
+  const renderOverview = () => {
+    if (!ovCache) return;
+    const { pv, ce, subs } = ovCache;
+    const keep = (r: any) => ovIncludeInternal || !r.is_internal;
+    const cut = cutoffISO();
+    const inRange = (r: any) => !cut || r.created_at >= cut;
+
+    const pvR = pv.filter((r) => keep(r) && inRange(r));
+    const ceR = ce.filter((r) => keep(r) && inRange(r));
+
+    // Previous equal-length window, for the deltas.
+    let prevPv: any[] = [];
+    if (cut && ovRange !== "all") {
+      const span = Number(ovRange);
+      const prevStart = new Date(); prevStart.setDate(prevStart.getDate() - span * 2);
+      prevPv = pv.filter((r) => keep(r) && r.created_at >= prevStart.toISOString() && r.created_at < cut);
+    }
+    const growth = (now: number, before: number) =>
+      !prevPv.length || before === 0 ? null : ((now - before) / before) * 100;
+
+    const visitors = new Set(pvR.map((r) => r.visitor_id).filter(Boolean)).size;
+    const sessions = new Set(pvR.map((r) => r.session_id).filter(Boolean)).size;
+    const pvPrev = new Set(prevPv.map((r) => r.visitor_id).filter(Boolean)).size;
+    const perSession = sessions ? (pvR.length / sessions).toFixed(1) : "0.0";
+
+    document.getElementById("ov-kpis")!.innerHTML =
+      kpi("Visitors", nf(visitors), growth(visitors, pvPrev), "unique browsers") +
+      kpi("Sessions", nf(sessions), growth(sessions, new Set(prevPv.map((r) => r.session_id)).size), "visits, per tab") +
+      kpi("Pageviews", nf(pvR.length), growth(pvR.length, prevPv.length), "routes rendered") +
+      kpi("Pages / session", perSession, null, `${nf(subs)} subscribers`);
+
+    // Traffic trend
+    const days: string[] = [];
+    const span = ovRange === "all" ? 60 : Number(ovRange);
+    for (let i = span - 1; i >= 0; i--) {
+      const d = new Date(); d.setDate(d.getDate() - i);
+      days.push(d.toISOString().slice(0, 10));
+    }
+    const byDayVisitors = new Map<string, Set<string>>();
+    const byDayViews = new Map<string, number>();
+    for (const r of pvR) {
+      const k = dayKey(r.created_at);
+      if (!byDayVisitors.has(k)) byDayVisitors.set(k, new Set());
+      byDayVisitors.get(k)!.add(r.visitor_id || Math.random().toString());
+      byDayViews.set(k, (byDayViews.get(k) || 0) + 1);
+    }
+    const vSeries = days.map((d) => byDayVisitors.get(d)?.size ?? 0);
+    const pSeries = days.map((d) => byDayViews.get(d) ?? 0);
+
+    const trendHost = document.getElementById("ov-trend")!;
+    trendHost.innerHTML = pvR.length
+      ? trendChart(days, vSeries, pSeries) +
+        `<div id="ov-tip" class="pointer-events-none absolute hidden z-10 rounded-lg border border-default bg-elevated px-2.5 py-1.5 text-[11px] shadow-lg whitespace-nowrap"></div>`
+      : `<p class="text-sm text-muted py-12 text-center">No pageviews in this range yet.</p>`;
+    if (pvR.length) bindTrendHover(trendHost, days, vSeries, pSeries);
+    // Legend is always present for two series — identity is never colour alone.
+    document.getElementById("ov-trend-legend")!.innerHTML =
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S1}"></span>Visitors</span>` +
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S2}"></span>Pageviews</span>`;
+
+    renderGeoTimeline((pvR.length ? pvR : ceR).filter((r) => r.city || r.country), days);
+
+    // Dynamics. first-seen is computed over ALL history (respecting the internal
+    // toggle) — scoping it to the visible range would label every returning
+    // visitor as new whenever the range is short.
+    const allKept = (pv.length ? pv : ce).filter(keep);
+    const firstSeen = firstSeenMap(allKept);
+    renderNewReturning(pvR.length ? pvR : ceR, days, firstSeen);
+    renderSmallMultiples((pvR.length ? pvR : ceR).filter((r) => r.city || r.country), days, firstSeen);
+    renderCohorts(allKept, firstSeen);
+    renderMovers(pv.length ? pv.filter(keep) : ce.filter(keep), cut);
+    renderRhythm(pvR.length ? pvR : ceR);
+    renderFirstSeen(allKept);
+    renderJourneys(pvR);
+
+    document.getElementById("ov-pages")!.innerHTML = barList(tally(pvR, "path", "/"));
+    document.getElementById("ov-referrers")!.innerHTML = barList(tally(pvR, "referrer", "Direct"));
+    document.getElementById("ov-geo")!.innerHTML = barList(
+      tally(pvR.length ? pvR : ceR, "city").map(([c, n]) => [c, n] as [string, number]));
+    const techSrc = pvR.length ? pvR : ceR;
+    document.getElementById("ov-tech")!.innerHTML =
+      `<p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">Device</p>` +
+      barList(tally(techSrc, "device", "Desktop"), 4) +
+      `<p class="text-[11px] font-semibold uppercase tracking-wider text-muted mt-5 mb-2">Browser</p>` +
+      barList(tally(techSrc, "browser"), 5);
+    document.getElementById("ov-charts")!.innerHTML = barList(tally(ceR, "chart_slug", "unknown"), 10);
+
+    // Say plainly when a panel is thin, rather than showing a confident empty chart.
+    const notice = document.getElementById("ov-notice")!;
+    const msgs: string[] = [];
+    if (!pv.length) msgs.push("Pageview tracking started today — this section fills in as visitors arrive. Chart engagement below has full history.");
+    const internal = pv.filter((r) => r.is_internal).length + ce.filter((r) => r.is_internal).length;
+    if (!ovIncludeInternal && internal) msgs.push(`${nf(internal)} internal events hidden.`);
+    notice.textContent = msgs.join(" ");
+    notice.classList.toggle("hidden", !msgs.length);
+  };
+
+  const loadOverview = async () => {
+    if (!SB_URL || !session) return;
+    const headers = authHeaders();
+    const [pvRes, ceRes, subRes] = await Promise.all([
+      fetch(`${SB_URL}/rest/v1/page_views?select=*&order=created_at.desc&limit=5000`, { headers }),
+      fetch(`${SB_URL}/rest/v1/chart_events?select=*&order=created_at.desc&limit=5000`, { headers }),
+      fetch(`${SB_URL}/rest/v1/subscribers?select=id`, { headers }),
+    ]);
+    ovCache = {
+      pv: pvRes.ok ? await pvRes.json() : [],
+      ce: ceRes.ok ? await ceRes.json() : [],
+      subs: subRes.ok ? (await subRes.json()).length : 0,
+    };
+    renderOverview();
+  };
+
+  const bindOverview = () => {
+    document.querySelectorAll<HTMLButtonElement>(".ov-range").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", () => {
+        ovRange = btn.dataset.range || "30";
+        document.querySelectorAll(".ov-range").forEach((b) =>
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+        renderOverview();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>(".ov-geo-level").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", () => {
+        ovGeoLevel = (btn.dataset.geo as any) || "city";
+        document.querySelectorAll(".ov-geo-level").forEach((b) =>
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+        renderOverview();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>(".ov-mover").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", () => {
+        ovMover = (btn.dataset.mover as any) || "path";
+        document.querySelectorAll(".ov-mover").forEach((b) =>
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+        renderOverview();
+      });
+    });
+    const inc = document.getElementById("ov-include-internal") as HTMLInputElement | null;
+    if (inc && !inc.dataset.bound) {
+      inc.dataset.bound = "true";
+      inc.addEventListener("change", () => { ovIncludeInternal = inc.checked; renderOverview(); });
+    }
+  };
+
   // DB Data Load Fetching
   let latestSubscribers: any[] = [];
   const loadDashboardData = async () => {
     if (!SB_URL || !SB_KEY) return;
     loadStudio();
+      loadOverview();
     const headers = authHeaders();
 
     try {
       // 1. Fetch Subscribers count & table
       const subRes = await fetch(`${SB_URL}/rest/v1/subscribers?select=*&order=created_at.desc`, { headers });
       const subscribers = subRes.ok ? await subRes.json() : [];
-      document.getElementById("stat-subscribers")!.textContent = subscribers.length;
       
       const tblSub = document.getElementById("tbl-subscribers")!;
       if (subscribers.length === 0) {
@@ -731,11 +1551,6 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
         totalViews += s.views;
         totalDownloads += s.downloads;
       });
-      document.getElementById("stat-views")!.textContent = totalViews.toLocaleString();
-      document.getElementById("stat-downloads")!.textContent = totalDownloads.toLocaleString();
-      
-      const convRate = totalViews > 0 ? ((totalDownloads / totalViews) * 100).toFixed(1) : "0.0";
-      document.getElementById("stat-conversion")!.textContent = `${convRate}%`;
 
       const tblCharts = document.getElementById("tbl-charts")!;
       if (stats.length === 0) {
@@ -818,7 +1633,6 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
       const referrers: Record<string, number> = {};
       const devices: Record<string, number> = {};
       const browsers: Record<string, number> = {};
-      const timeline: Record<string, number> = {};
 
       events.forEach((ev: any) => {
         countries[ev.country || "Unknown"] = (countries[ev.country || "Unknown"] || 0) + 1;
@@ -827,9 +1641,6 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
         devices[ev.device || "Desktop"] = (devices[ev.device || "Desktop"] || 0) + 1;
         browsers[ev.browser || "Unknown"] = (browsers[ev.browser || "Unknown"] || 0) + 1;
 
-        // Date timeline
-        const dateStr = new Date(ev.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-        timeline[dateStr] = (timeline[dateStr] || 0) + 1;
       });
 
       // Fill tables
@@ -881,39 +1692,6 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
       renderProgressBars("div-devices", devices);
       renderProgressBars("div-browsers", browsers);
 
-      // Render Simple Activity Bar Chart
-      const renderActivityChart = (timeline: Record<string, number>) => {
-        const barsContainer = document.getElementById("activity-chart-bars")!;
-        const labelsContainer = document.getElementById("activity-chart-labels")!;
-        
-        // Take last 7 days of entries
-        const dates = [];
-        for (let i = 6; i >= 0; i--) {
-          const d = new Date();
-          d.setDate(d.getDate() - i);
-          dates.push(d.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
-        }
-
-        const counts = dates.map(date => timeline[date] || 0);
-        const max = Math.max(...counts) || 1;
-
-        barsContainer.innerHTML = counts.map((v, i) => {
-          const hPct = ((v / max) * 100).toFixed(0);
-          return `
-            <div class="flex-1 flex flex-col items-center group relative h-full justify-end">
-              <!-- Tooltip -->
-              <span class="absolute bottom-full mb-1 opacity-0 group-hover:opacity-100 bg-neutral-900 text-white text-[10px] px-1.5 py-0.5 rounded transition-opacity pointer-events-none">
-                ${v} hits
-              </span>
-              <div class="w-full max-w-[32px] bg-accent-500/80 hover:bg-accent-500 rounded-t-sm transition-all" style="height: ${v === 0 ? 4 : hPct}%"></div>
-            </div>
-          `;
-        }).join("");
-
-        labelsContainer.innerHTML = dates.map(d => `<span class="flex-1 text-center font-mono text-[9px]">${d}</span>`).join("");
-      };
-
-      renderActivityChart(timeline);
 
     } catch (err) {
       console.warn("Dashboard data retrieval failed:", err);
@@ -924,6 +1702,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
   // to re-run on astro:page-load, because the script itself executes only
   // once per session while a client-side visit hands us a brand-new DOM.
   const bindControls = () => {
+    bindOverview();
     const studioToggle = document.getElementById("studio-show-posted");
     if (studioToggle && !studioToggle.dataset.bound) {
       studioToggle.dataset.bound = "true";
