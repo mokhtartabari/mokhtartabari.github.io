@@ -225,6 +225,76 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
             </div>
           </div>
 
+          <!-- Are people coming back? -->
+          <div class="grid lg:grid-cols-2 gap-6">
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">New vs returning</h2>
+                <p class="text-xs text-muted">A visitor is "returning" once they have been seen on an earlier day.</p>
+              </div>
+              <div class="flex items-center gap-4 text-xs text-muted" id="ov-nr-legend"></div>
+              <div id="ov-newret" class="relative"></div>
+            </div>
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Retention by cohort</h2>
+                <p class="text-xs text-muted">Of the people first seen in a given week, the share back in later weeks.</p>
+              </div>
+              <div id="ov-cohort" class="overflow-x-auto"></div>
+            </div>
+          </div>
+
+          <!-- What is changing, rather than what is biggest -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-3">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Risers &amp; fallers</h2>
+                <p class="text-xs text-muted" id="ov-movers-sub"></p>
+              </div>
+              <div class="inline-flex rounded-xl border border-default p-1" role="group" aria-label="Movers dimension">
+                {[["path","Pages"],["place","Locations"],["referrer","Referrers"]].map(([v,label],i) => (
+                  <button
+                    data-mover={v}
+                    aria-pressed={i === 0 ? "true" : "false"}
+                    class="ov-mover px-3 py-1.5 rounded-lg text-xs font-medium transition-colors aria-pressed:bg-accent-600 aria-pressed:text-white text-muted hover:text-fg"
+                  >{label}</button>
+                ))}
+              </div>
+            </div>
+            <div id="ov-movers" class="grid sm:grid-cols-2 gap-x-8 gap-y-2"></div>
+          </div>
+
+          <!-- When they read, and how the map filled in -->
+          <div class="grid lg:grid-cols-2 gap-6">
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">When they read</h2>
+                <p class="text-xs text-muted" id="ov-rhythm-sub"></p>
+              </div>
+              <div id="ov-rhythm" class="overflow-x-auto"></div>
+            </div>
+            <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Reach over time</h2>
+                <p class="text-xs text-muted">When each place first appeared, newest first.</p>
+              </div>
+              <div id="ov-firstseen" class="space-y-1.5 max-h-[300px] overflow-y-auto pr-1"></div>
+            </div>
+          </div>
+
+          <!-- How they move through the site -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div>
+              <h2 class="font-serif text-lg font-semibold">Session journeys</h2>
+              <p class="text-xs text-muted">Reconstructed per session, in order. Single-page sessions count as an exit from their entry page.</p>
+            </div>
+            <div class="grid lg:grid-cols-3 gap-6">
+              <div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">Entry pages</p><div id="ov-entry"></div></div>
+              <div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">Exit pages</p><div id="ov-exit"></div></div>
+              <div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-2">Most common steps</p><div id="ov-steps"></div></div>
+            </div>
+          </div>
+
           <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
             <div class="flex items-baseline justify-between flex-wrap gap-2">
               <h2 class="font-serif text-lg font-semibold">Chart engagement</h2>
@@ -896,6 +966,244 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     });
   };
 
+  // ===================== DYNAMICS =====================
+  // These read movement rather than totals, so they all key off visitor_id /
+  // session_id / created_at rather than counting rows.
+  let ovMover: "path" | "place" | "referrer" = "path";
+
+  const weekKey = (iso: string) => {
+    const d = new Date(iso);
+    const day = (d.getUTCDay() + 6) % 7;               // Monday-start
+    d.setUTCDate(d.getUTCDate() - day);
+    return d.toISOString().slice(0, 10);
+  };
+
+  // First day each visitor was ever seen — from ALL history, not the visible
+  // range, or everyone looks new whenever the range is short.
+  const firstSeenMap = (rows: any[]) => {
+    const m = new Map<string, string>();
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const d = dayKey(r.created_at);
+      const prev = m.get(r.visitor_id);
+      if (!prev || d < prev) m.set(r.visitor_id, d);
+    }
+    return m;
+  };
+
+  const renderNewReturning = (rows: any[], days: string[], firstSeen: Map<string, string>) => {
+    const host = document.getElementById("ov-newret")!;
+    const perDay = new Map<string, { n: Set<string>; r: Set<string> }>();
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const d = dayKey(r.created_at);
+      if (!perDay.has(d)) perDay.set(d, { n: new Set(), r: new Set() });
+      (firstSeen.get(r.visitor_id) === d ? perDay.get(d)!.n : perDay.get(d)!.r).add(r.visitor_id);
+    }
+    const nSeries = days.map((d) => perDay.get(d)?.n.size ?? 0);
+    const rSeries = days.map((d) => perDay.get(d)?.r.size ?? 0);
+    const totalR = rSeries.reduce((a, b) => a + b, 0);
+    const totalN = nSeries.reduce((a, b) => a + b, 0);
+
+    host.innerHTML = totalN + totalR
+      ? trendChart(days, nSeries, rSeries) +
+        `<div id="ov-nr-tip" class="pointer-events-none absolute hidden z-10 rounded-lg border border-default bg-elevated px-2.5 py-1.5 text-[11px] shadow-lg whitespace-nowrap"></div>`
+      : `<p class="text-sm text-muted py-10 text-center">Not enough visitor history yet.</p>`;
+    if (totalN + totalR) {
+      const tipEl = host.querySelector("#ov-nr-tip") as HTMLElement;
+      tipEl.id = "ov-tip";                              // reuse the shared hover binder
+      bindTrendHover(host, days, nSeries, rSeries);
+      tipEl.id = "ov-nr-tip";
+    }
+    const share = totalN + totalR ? ((totalR / (totalN + totalR)) * 100).toFixed(0) : "0";
+    document.getElementById("ov-nr-legend")!.innerHTML =
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S1}"></span>New</span>` +
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S2}"></span>Returning</span>` +
+      `<span class="ml-auto">${share}% of daily visitors are returning</span>`;
+  };
+
+  const renderCohorts = (rows: any[], firstSeen: Map<string, string>) => {
+    const host = document.getElementById("ov-cohort")!;
+    const cohorts = new Map<string, Set<string>>();
+    for (const [vid, first] of firstSeen) cohorts.set(weekKey(first), (cohorts.get(weekKey(first)) ?? new Set()).add(vid));
+
+    const active = new Map<string, Set<string>>();       // `${cohortWeek}|${offset}`
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const first = firstSeen.get(r.visitor_id);
+      if (!first) continue;
+      const cw = weekKey(first);
+      const off = Math.round((Date.parse(weekKey(r.created_at)) - Date.parse(cw)) / 6048e5);
+      if (off < 0) continue;
+      const k = `${cw}|${off}`;
+      active.set(k, (active.get(k) ?? new Set()).add(r.visitor_id));
+    }
+    const weeks = [...cohorts.keys()].sort().slice(-6);
+    if (!weeks.length) { host.innerHTML = `<p class="text-sm text-muted py-10 text-center">No cohorts yet.</p>`; return; }
+    const maxOff = Math.max(1, ...weeks.map((w) => Math.round((Date.now() - Date.parse(w)) / 6048e5)));
+    const cols = Math.min(maxOff + 1, 6);
+    const steps = document.documentElement.classList.contains("dark") ? GEO_STEPS_DARK : GEO_STEPS_LIGHT;
+
+    host.innerHTML = `<table class="w-full text-xs border-separate border-spacing-[2px]">
+      <thead><tr>
+        <th class="text-left font-medium text-muted pb-1">Cohort</th>
+        <th class="text-right font-medium text-muted pb-1 pr-2">People</th>
+        ${Array.from({ length: cols }, (_, i) => `<th class="text-center font-medium text-muted pb-1">W+${i}</th>`).join("")}
+      </tr></thead>
+      <tbody>${weeks.map((w) => {
+        const size = cohorts.get(w)!.size;
+        return `<tr>
+          <td class="text-muted whitespace-nowrap pr-2">${escH(w.slice(5))}</td>
+          <td class="text-right tabular-nums pr-2">${nf(size)}</td>
+          ${Array.from({ length: cols }, (_, i) => {
+            const n = active.get(`${w}|${i}`)?.size ?? 0;
+            const age = Math.round((Date.now() - Date.parse(w)) / 6048e5);
+            if (i > age) return `<td></td>`;
+            const pct = size ? Math.round((n / size) * 100) : 0;
+            const bg = pct === 0 ? "transparent" : steps[Math.min(steps.length - 1, Math.floor((pct / 100) * steps.length - 1e-9))];
+            const border = pct === 0 ? "border:1px solid currentColor;opacity:.14;" : "";
+            return `<td class="text-center rounded-[3px] py-1 tabular-nums" style="background:${bg};${border}"
+                      title="${escH(w)} · week +${i}: ${n} of ${size}">${pct ? pct + "%" : ""}</td>`;
+          }).join("")}
+        </tr>`;
+      }).join("")}</tbody></table>`;
+  };
+
+  const moverKey = (r: any) =>
+    ovMover === "path" ? (r.path || "/") :
+    ovMover === "referrer" ? (r.referrer || "Direct") :
+    placeLabel(r, "city");
+
+  const renderMovers = (rows: any[], cut: string | null) => {
+    const host = document.getElementById("ov-movers")!;
+    const sub = document.getElementById("ov-movers-sub")!;
+    if (!cut || ovRange === "all") {
+      sub.textContent = "Pick a 7, 30 or 90 day range to compare against the period before it.";
+      host.innerHTML = "";
+      return;
+    }
+    const span = Number(ovRange);
+    const prevStart = new Date(); prevStart.setDate(prevStart.getDate() - span * 2);
+    const now = new Map<string, number>(), before = new Map<string, number>();
+    for (const r of rows) {
+      const k = moverKey(r);
+      if (r.created_at >= cut) now.set(k, (now.get(k) || 0) + 1);
+      else if (r.created_at >= prevStart.toISOString()) before.set(k, (before.get(k) || 0) + 1);
+    }
+    sub.textContent = `Last ${span} days vs. the ${span} before.`;
+
+    const keys = new Set([...now.keys(), ...before.keys()]);
+    const moved = [...keys].map((k) => {
+      const a = now.get(k) || 0, b = before.get(k) || 0;
+      return { k, a, b, delta: a - b, pct: b === 0 ? (a > 0 ? Infinity : 0) : ((a - b) / b) * 100 };
+    }).filter((m) => m.delta !== 0);
+
+    const up = moved.filter((m) => m.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 6);
+    const down = moved.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 6);
+
+    // Arrow + explicit numbers, never colour alone.
+    const row = (m: any) => {
+      const rising = m.delta > 0;
+      const tone = rising ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500";
+      const pct = m.pct === Infinity ? "new" : `${m.pct > 0 ? "+" : ""}${m.pct.toFixed(0)}%`;
+      return `<div class="flex items-baseline justify-between gap-3 py-1 border-b border-default/40 text-xs">
+        <span class="truncate text-fg" title="${escH(m.k)}">${escH(m.k)}</span>
+        <span class="shrink-0 tabular-nums ${tone}">${rising ? "▲" : "▼"} ${escH(pct)}
+          <span class="text-muted">(${nf(m.b)}→${nf(m.a)})</span></span>
+      </div>`;
+    };
+    const col = (title: string, items: any[]) =>
+      `<div><p class="text-[11px] font-semibold uppercase tracking-wider text-muted mb-1">${title}</p>${
+        items.length ? items.map(row).join("") : `<p class="text-xs text-muted py-3">Nothing ${title.toLowerCase()}.</p>`}</div>`;
+    host.innerHTML = col("Rising", up) + col("Falling", down);
+  };
+
+  const renderRhythm = (rows: any[]) => {
+    const host = document.getElementById("ov-rhythm")!;
+    const sub = document.getElementById("ov-rhythm-sub")!;
+    if (!rows.length) { host.innerHTML = `<p class="text-sm text-muted py-10 text-center">No visits in this range yet.</p>`; sub.textContent = ""; return; }
+    let localised = 0;
+    const grid = Array.from({ length: 7 }, () => new Array(24).fill(0));
+    for (const r of rows) {
+      let d = new Date(r.created_at);
+      if (r.timezone) {
+        try {
+          // Shift into the visitor's own clock — "when do THEY read" is the question.
+          const s = d.toLocaleString("en-US", { timeZone: r.timezone });
+          d = new Date(s); localised++;
+        } catch { /* unknown zone — leave in UTC */ }
+      }
+      grid[(d.getDay() + 6) % 7][d.getHours()]++;
+    }
+    const max = Math.max(1, ...grid.flat());
+    const steps = document.documentElement.classList.contains("dark") ? GEO_STEPS_DARK : GEO_STEPS_LIGHT;
+    const dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    sub.textContent = localised === rows.length
+      ? "Visitor local time."
+      : `Visitor local time where known; UTC for ${nf(rows.length - localised)} older row(s).`;
+
+    host.innerHTML = `<div class="min-w-[420px] space-y-[2px]">
+      ${grid.map((row, di) => `<div class="flex items-center gap-2">
+        <span class="w-8 shrink-0 text-[10px] text-muted">${dayNames[di]}</span>
+        <span class="flex-1 flex gap-[2px]">${row.map((v, h) => {
+          const b = v === 0 ? -1 : Math.min(steps.length - 1, Math.floor((v / max) * steps.length - 1e-9));
+          return `<i class="block h-3.5 flex-1 rounded-[2px]" title="${dayNames[di]} ${String(h).padStart(2, "0")}:00 — ${v} view(s)"
+                    style="background:${b < 0 ? "transparent" : steps[b]};${b < 0 ? "border:1px solid currentColor;opacity:.14;" : ""}"></i>`;
+        }).join("")}</span>
+      </div>`).join("")}
+      <div class="flex items-center gap-2 pt-0.5">
+        <span class="w-8 shrink-0"></span>
+        <span class="flex-1 flex justify-between text-[10px] text-muted"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></span>
+      </div>
+    </div>`;
+  };
+
+  const renderFirstSeen = (rows: any[]) => {
+    const host = document.getElementById("ov-firstseen")!;
+    const first = new Map<string, { day: string; n: number }>();
+    for (const r of rows) {
+      if (!r.city && !r.country) continue;
+      const k = placeLabel(r, "city");
+      const d = dayKey(r.created_at);
+      const cur = first.get(k);
+      if (!cur) first.set(k, { day: d, n: 1 });
+      else { cur.n++; if (d < cur.day) cur.day = d; }
+    }
+    const list = [...first.entries()].sort((a, b) => b[1].day.localeCompare(a[1].day));
+    host.innerHTML = list.length
+      ? list.map(([place, v]) => `<div class="flex items-baseline justify-between gap-3 text-xs border-b border-default/40 py-1">
+          <span class="truncate text-fg" title="${escH(place)}">${escH(place)}</span>
+          <span class="shrink-0 text-muted tabular-nums">${escH(v.day)} · ${nf(v.n)}</span>
+        </div>`).join("")
+      : `<p class="text-sm text-muted py-8 text-center">No located visits yet.</p>`;
+  };
+
+  const renderJourneys = (rows: any[]) => {
+    const bySession = new Map<string, any[]>();
+    for (const r of rows) {
+      if (!r.session_id) continue;
+      if (!bySession.has(r.session_id)) bySession.set(r.session_id, []);
+      bySession.get(r.session_id)!.push(r);
+    }
+    const entry = new Map<string, number>(), exit = new Map<string, number>(), step = new Map<string, number>();
+    for (const [, evs] of bySession) {
+      evs.sort((a, b) => a.created_at.localeCompare(b.created_at));
+      const paths = evs.map((e) => e.path || "/");
+      entry.set(paths[0], (entry.get(paths[0]) || 0) + 1);
+      const last = paths[paths.length - 1];
+      exit.set(last, (exit.get(last) || 0) + 1);
+      for (let i = 1; i < paths.length; i++) {
+        if (paths[i] === paths[i - 1]) continue;      // a reload is not a step
+        const k = `${paths[i - 1]} → ${paths[i]}`;
+        step.set(k, (step.get(k) || 0) + 1);
+      }
+    }
+    const asRows = (m: Map<string, number>) => [...m.entries()].sort((a, b) => b[1] - a[1]) as [string, number][];
+    document.getElementById("ov-entry")!.innerHTML = barList(asRows(entry), 6);
+    document.getElementById("ov-exit")!.innerHTML = barList(asRows(exit), 6);
+    document.getElementById("ov-steps")!.innerHTML = barList(asRows(step), 6);
+  };
+
   const kpi = (label: string, value: string, delta: number | null, hint: string) => {
     const arrow = delta === null ? "" : delta > 0 ? "▲" : delta < 0 ? "▼" : "•";
     const tone = delta === null || delta === 0 ? "text-muted"
@@ -971,6 +1279,18 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
 
     renderGeoTimeline((pvR.length ? pvR : ceR).filter((r) => r.city || r.country), days);
 
+    // Dynamics. first-seen is computed over ALL history (respecting the internal
+    // toggle) — scoping it to the visible range would label every returning
+    // visitor as new whenever the range is short.
+    const allKept = (pv.length ? pv : ce).filter(keep);
+    const firstSeen = firstSeenMap(allKept);
+    renderNewReturning(pvR.length ? pvR : ceR, days, firstSeen);
+    renderCohorts(allKept, firstSeen);
+    renderMovers(pv.length ? pv.filter(keep) : ce.filter(keep), cut);
+    renderRhythm(pvR.length ? pvR : ceR);
+    renderFirstSeen(allKept);
+    renderJourneys(pvR);
+
     document.getElementById("ov-pages")!.innerHTML = barList(tally(pvR, "path", "/"));
     document.getElementById("ov-referrers")!.innerHTML = barList(tally(pvR, "referrer", "Direct"));
     document.getElementById("ov-geo")!.innerHTML = barList(
@@ -1026,6 +1346,16 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
       btn.addEventListener("click", () => {
         ovGeoLevel = (btn.dataset.geo as any) || "city";
         document.querySelectorAll(".ov-geo-level").forEach((b) =>
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+        renderOverview();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>(".ov-mover").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", () => {
+        ovMover = (btn.dataset.mover as any) || "path";
+        document.querySelectorAll(".ov-mover").forEach((b) =>
           b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
         renderOverview();
       });
