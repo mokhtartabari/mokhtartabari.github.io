@@ -49,9 +49,20 @@ const repos = {
 const apiUrl = (repo, filePath) =>
   `https://api.github.com/repos/${repo}/contents/${filePath}`;
 
-console.log(`[fetch-data] auth token present: ${!!token}`);
+// The dashboard's pipeline feed is a record of DEPLOYS, not of every local
+// build. This script reads its Supabase creds from .env, so without this guard
+// each `npm run dev`/`npm run build` posted 8 rows to the production table —
+// and because a local machine has no GH_PAT, every one of them said "failure".
+// 411 of the table's rows arrived that way. Set PIPELINE_LOG=1 to override.
+const IS_CI = process.env.CI === 'true' || !!process.env.GITHUB_ACTIONS;
+const SHOULD_LOG = IS_CI || process.env.PIPELINE_LOG === '1';
+
+console.log(`[fetch-data] auth token present: ${!!token}; dashboard logging: ${SHOULD_LOG ? 'on' : 'off (not CI)'}`);
+
 
 async function logPipeline(pipelineName, status, message, durationSeconds) {
+  if (!SHOULD_LOG) return;
+
   const supabaseUrl = process.env.PUBLIC_SUPABASE_URL;
   const supabaseKey = process.env.PUBLIC_SUPABASE_ANON_KEY;
 
