@@ -2,13 +2,13 @@
 import BaseLayout from "~/layouts/BaseLayout.astro";
 import { manifestsByTopic } from "~/data/manifests";
 
-// DEV-ONLY ROUTE. This dashboard reads subscribers, feedback and content drafts
-// using the Supabase anon key, which Astro inlines into any bundle it ships —
-// so a published /admin hands those queries to every visitor, whatever the
-// passcode says. Returning no paths at build time keeps it out of `dist/`
-// entirely; run `npm run dev` and open /admin when you need it.
-export const getStaticPaths = () =>
-  import.meta.env.DEV ? [{ params: { path: undefined } }] : [];
+// Published again, but only because access is now enforced server-side. This
+// page was briefly dev-only: its gate was a sessionStorage flag and every query
+// used the anon key, so publishing it handed subscriber and feedback reads to
+// any visitor. It now signs in through Supabase Auth and queries with the
+// resulting JWT, and the RLS policies are scoped to the owner's email — the
+// anon key grants nothing on these tables. Keep it that way: if you ever revert
+// to querying with SB_KEY, this route must stop being built.
 
 // Flat catalog of every published chart — the Studio uses it to show thumbnails
 // for the model's picks and to browse/swap attachments.
@@ -38,23 +38,37 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
         </div>
         <div class="space-y-2">
           <h1 class="font-serif text-2xl font-semibold">Admin Access</h1>
-          <p class="text-sm text-muted">Enter passcode to view site analytics and user data.</p>
+          <p class="text-sm text-muted">Sign in to view site analytics and user data.</p>
         </div>
         <form id="login-form" class="space-y-4">
           <input
-            type="password"
-            id="passcode"
+            type="email"
+            id="login-email"
             required
+            autocomplete="username"
+            placeholder="you@example.com"
+            class="w-full px-4 py-2.5 rounded-xl border border-default bg-surface text-center focus:outline-none focus:ring-2 focus:ring-accent-500"
+          />
+          <input
+            type="password"
+            id="login-password"
+            required
+            autocomplete="current-password"
             placeholder="••••••••"
             class="w-full px-4 py-2.5 rounded-xl border border-default bg-surface text-center font-mono text-lg focus:outline-none focus:ring-2 focus:ring-accent-500"
           />
           <button
+            id="login-submit"
             type="submit"
-            class="w-full py-2.5 rounded-xl bg-accent-600 hover:bg-accent-700 text-white font-medium text-sm transition-all hover:shadow-lg hover:shadow-accent-500/25"
+            class="w-full py-2.5 rounded-xl bg-accent-600 hover:bg-accent-700 text-white font-medium text-sm transition-all hover:shadow-lg hover:shadow-accent-500/25 disabled:opacity-60"
           >
-            Access Dashboard
+            Sign in
           </button>
-          <p id="login-error" class="text-xs text-red-500 hidden" role="status">Incorrect passcode. Please try again.</p>
+          <p id="login-error" class="text-xs text-red-500 hidden" role="status"></p>
+          <p class="text-[11px] text-muted leading-relaxed">
+            Authentication is enforced by Supabase, and the data itself is protected
+            by row-level security — signing in is what grants access, not this form.
+          </p>
         </form>
       </div>
     </div>
@@ -325,9 +339,90 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
 <script>
   const SB_URL = import.meta.env.PUBLIC_SUPABASE_URL;
   const SB_KEY = import.meta.env.PUBLIC_SUPABASE_ANON_KEY;
-  // No fallback on purpose: an unset passcode must lock the gate, not open it
-  // with a value anyone can read in the source.
-  const ADMIN_PASSCODE = import.meta.env.PUBLIC_ADMIN_PASSCODE;
+  // ===================== AUTH =====================
+  // Supabase Auth, not a passcode. The old gate was a sessionStorage boolean and
+  // every query used the anon key, so the page was only ever as private as the
+  // RLS policies. Now: sign in -> Supabase returns a JWT for the `authenticated`
+  // role -> PostgREST enforces the owner-scoped policies against that JWT. The
+  // anon key stays public and grants nothing on these tables.
+  const SESSION_KEY = "sb_admin_session";
+  let session: any = null;
+
+  const readSession = () => {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); }
+    catch { return null; }
+  };
+  const writeSession = (s: any) => {
+    session = s;
+    if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+    else localStorage.removeItem(SESSION_KEY);
+  };
+
+  // Supabase returns expires_in (seconds); store an absolute deadline instead so
+  // a reload can tell whether the token is still good.
+  const stamp = (tok: any) => ({
+    access_token: tok.access_token,
+    refresh_token: tok.refresh_token,
+    email: tok.user?.email ?? "",
+    expires_at: Date.now() + (Number(tok.expires_in) || 3600) * 1000,
+  });
+
+  const refreshSession = async () => {
+    const s = session ?? readSession();
+    if (!s?.refresh_token) return false;
+    try {
+      const res = await fetch(`${SB_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: { apikey: SB_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: s.refresh_token }),
+      });
+      if (!res.ok) return false;
+      writeSession(stamp(await res.json()));
+      return true;
+    } catch { return false; }
+  };
+
+  // Valid session or null. Refreshes with 60s of headroom.
+  const ensureSession = async () => {
+    session = session ?? readSession();
+    if (!session) return null;
+    if (Date.now() > session.expires_at - 60_000 && !(await refreshSession())) {
+      writeSession(null);
+      return null;
+    }
+    return session;
+  };
+
+  // Every PostgREST call goes through this. apikey identifies the project; the
+  // bearer token is what actually carries the role.
+  const authHeaders = () => ({
+    apikey: SB_KEY,
+    Authorization: `Bearer ${session?.access_token ?? SB_KEY}`,
+  });
+
+  const signIn = async (email: string, password: string) => {
+    const res = await fetch(`${SB_URL}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: { apikey: SB_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error_description || body.msg || `Sign-in failed (${res.status})`);
+    writeSession(stamp(body));
+  };
+
+  const signOut = async () => {
+    const tok = session?.access_token;
+    writeSession(null);
+    if (tok) {
+      try {
+        await fetch(`${SB_URL}/auth/v1/logout`, {
+          method: "POST",
+          headers: { apikey: SB_KEY, Authorization: `Bearer ${tok}` },
+        });
+      } catch { /* local session is already gone; server-side revoke is best effort */ }
+    }
+  };
 
   // ===================== CONTENT STUDIO =====================
   const CHART_CATALOG = (() => {
@@ -420,7 +515,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
 
   const loadStudio = async () => {
     if (!SB_URL || !SB_KEY) return;
-    const headers = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` };
+    const headers = authHeaders();
     const showPosted = (document.getElementById("studio-show-posted") as HTMLInputElement | null)?.checked;
     const filter = showPosted ? "" : "&status=eq.new";
     const wrap = document.getElementById("studio-drafts");
@@ -486,12 +581,11 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
 
 
   // Simple Page Auth Gating logic
-  const authCheck = () => {
-    const isAuthed = sessionStorage.getItem("admin_authorized") === "true";
+  const authCheck = async () => {
     const loginScreen = document.getElementById("admin-login")!;
     const dashboard = document.getElementById("admin-dashboard")!;
 
-    if (isAuthed) {
+    if (await ensureSession()) {
       loginScreen.classList.add("hidden");
       dashboard.classList.remove("hidden");
       loadDashboardData();
@@ -539,7 +633,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
   const loadDashboardData = async () => {
     if (!SB_URL || !SB_KEY) return;
     loadStudio();
-    const headers = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` };
+    const headers = authHeaders();
 
     try {
       // 1. Fetch Subscribers count & table
@@ -840,25 +934,32 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     const loginError = document.getElementById("login-error");
     if (loginForm && !loginForm.dataset.bound) {
       loginForm.dataset.bound = "true";
-      loginForm.addEventListener("submit", (e) => {
+      loginForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const passcodeEl = document.getElementById("passcode") as HTMLInputElement;
-        if (!ADMIN_PASSCODE) {
+        const emailEl = document.getElementById("login-email") as HTMLInputElement;
+        const passEl = document.getElementById("login-password") as HTMLInputElement;
+        const submit = document.getElementById("login-submit") as HTMLButtonElement | null;
+        const fail = (msg: string) => {
           if (loginError) {
-            loginError.textContent = "PUBLIC_ADMIN_PASSCODE is not set in .env — the gate is disabled.";
+            loginError.textContent = msg;
             loginError.classList.remove("hidden");
           }
-          passcodeEl.value = "";
-          return;
-        }
-        if (passcodeEl.value === ADMIN_PASSCODE) {
-          sessionStorage.setItem("admin_authorized", "true");
-          loginError?.classList.add("hidden");
-          authCheck();
-        } else {
-          loginError?.classList.remove("hidden");
-          passcodeEl.value = "";
-          passcodeEl.focus();
+        };
+
+        if (!SB_URL || !SB_KEY) return fail("Supabase is not configured in this build.");
+        loginError?.classList.add("hidden");
+        if (submit) { submit.disabled = true; submit.textContent = "Signing in…"; }
+
+        try {
+          await signIn(emailEl.value.trim(), passEl.value);
+          passEl.value = "";
+          await authCheck();
+        } catch (err: any) {
+          fail(err?.message || "Sign-in failed.");
+          passEl.value = "";
+          passEl.focus();
+        } finally {
+          if (submit) { submit.disabled = false; submit.textContent = "Sign in"; }
         }
       });
     }
@@ -867,9 +968,9 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     const logoutBtn = document.getElementById("btn-logout");
     if (logoutBtn && !logoutBtn.dataset.bound) {
       logoutBtn.dataset.bound = "true";
-      logoutBtn.addEventListener("click", () => {
-        sessionStorage.removeItem("admin_authorized");
-        authCheck();
+      logoutBtn.addEventListener("click", async () => {
+        await signOut();
+        await authCheck();
       });
     }
 

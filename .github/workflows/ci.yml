@@ -60,14 +60,17 @@ jobs:
             exit 1
           fi
 
-      - name: Assert /admin is not published
+      # /admin is published again, but only because Supabase Auth + RLS enforce
+      # access server-side. What must never come back is a client-side gate: a
+      # hardcoded passcode, or querying the dashboard tables with the anon key.
+      - name: Assert /admin has no client-side gate
         run: |
-          if [ -e dist/admin ]; then
-            echo "::error::/admin was built into dist/ — it must stay a dev-only route."
+          if grep -rqE "admin123|PUBLIC_ADMIN_PASSCODE" dist/ 2>/dev/null; then
+            echo "::error::A passcode gate appears in the build output."
             exit 1
           fi
-          if grep -rq "admin123" dist/ 2>/dev/null; then
-            echo "::error::The admin passcode fallback appears in the build output."
+          if grep -rq "admin_authorized" dist/ 2>/dev/null; then
+            echo "::error::The old sessionStorage gate is back in the build output."
             exit 1
           fi
-          echo "/admin correctly absent from the build."
+          [ -e dist/admin ] && echo "/admin published, no client-side gate." || echo "/admin not built."
