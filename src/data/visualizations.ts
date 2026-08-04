@@ -14,10 +14,18 @@ export interface ChartEntry {
   /** ISO date the data last advanced (carried forward across rebuilds). */
   updated?: string;
   /** Original derived measure (computed, not a replotted StatCan series) —
-   *  gets the "Original analysis" badge and the /charts featured strip. */
+   *  gets the "Original analysis" badge.
+   *  NOT YET EMITTED: 0 of 44 charts carry this. The render path in
+   *  charts/[topic].astro and charts/[topic]/[slug].astro is live and waiting
+   *  on enrich_records() upstream in canadianeconomy. */
   insight?: boolean;
-  /** One-sentence how-to-read caption for advanced chart forms. */
+  /** One-sentence how-to-read caption for advanced chart forms.
+   *  NOT YET EMITTED — same upstream gap as `insight`. */
   note?: string;
+  /** Emitted by every manifest; consumed by the dev-only /admin Studio. */
+  url?: string;
+  /** Emitted by the employment manifest only; not consumed anywhere yet. */
+  interactive?: boolean;
 }
 
 export interface VizManifest {

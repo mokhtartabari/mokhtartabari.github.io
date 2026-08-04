@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Personal academic website for Dr. Mokhtar Tabari (Economist). Built with Astro 5, TypeScript, and Tailwind CSS v4. Deployed to GitHub Pages at `https://mokhtartabari.github.io` (custom domain: `mokhtartabari.ca`).
+Personal academic website for Dr. Mokhtar Tabari (Economist). Built with Astro 7, TypeScript, and Tailwind CSS v4. Deployed to GitHub Pages at `https://mokhtartabari.github.io`.
+
+**Custom domain:** `mokhtartabari.ca` is NOT currently configured — GitHub Pages reports `cname: null`, there is no `public/CNAME`, and the domain returns HTTP 525 through Cloudflare. Nothing links to it (`site.ts` and `cv.ts` both point at `mokhtartabari.github.io`), so this is dormant rather than broken. It expires **October 2026**; see the domain note below.
 
 ## Commands
 
@@ -15,9 +17,18 @@ npm run preview   # Serve the production build locally
 npx astro check   # TypeScript/Astro type checking
 ```
 
-There are no test or lint scripts. Use `npx astro check` to catch type errors before pushing.
+There are no test or lint scripts. `npx astro check` runs in CI (`deploy.yml`) **after** the build — the chart manifests it imports are gitignored and written by `prebuild`, so it fails on a fresh checkout if run first.
+
+`npm run build` runs `fetch-data.mjs --strict` and **fails** rather than publishing a site with charts missing. `npm run dev` stays lenient. Set `ALLOW_STALE_CHARTS=1` to build against whatever is on disk.
 
 ## Architecture
+
+### Chart manifests — one import site
+
+`src/data/manifests.ts` is the only file that imports the eight generated
+`charts-manifest-*.json` files. Use `manifestsByTopic`, `chartsFor(topic)`,
+`topicsWithCharts()` and `allCharts()` rather than importing the JSON directly —
+the previous arrangement repeated the same eight imports across five files.
 
 ### Content vs. Data
 
@@ -74,7 +85,9 @@ them, and degrades gracefully if a manifest predates the fields. `ChartEntry` in
 
 ### Shared Layout
 
-All pages use `src/layouts/BaseLayout.astro`, which handles: `<head>` meta/OG tags, dark mode toggle with `localStorage` persistence, Astro `<ClientRouter>` for view transitions, reveal-on-scroll animation setup, and `<Header>` / `<Footer>` components.
+All pages use `src/layouts/BaseLayout.astro`, which handles: `<head>` meta/OG tags, dark mode toggle with `localStorage` persistence, Astro `<ClientRouter>` for view transitions, and `<Header>` / `<Footer>` components. (There is no reveal-on-scroll animation — `.reveal` is `opacity: 1` in `global.css`.)
+
+**View transitions gotcha:** `astro:page-load` fires on the *initial* load too, so the pattern `setup(); addEventListener("astro:page-load", setup)` double-binds unless the setup function guards on a `dataset` flag. This silently broke the mobile menu and double-submitted the consulting form. Every such handler now carries a guard — keep it that way.
 
 ### Styling System
 
@@ -131,9 +144,10 @@ are **intentionally reversible, not dead code; do not delete them**:
   sidebar. The `/consulting` page (`src/pages/consulting.astro`) is still live
   but **unlinked**.
 - **Monetization.** The Stripe "Support" link and GitHub Sponsors were removed
-  from `SocialLinks.astro` and the charts-page donation card. Both links
-  **remain in `src/data/site.ts`** (`socials.stripe`, `socials.sponsor`), just
-  unrendered.
+  from `SocialLinks.astro`, the charts-page donation card, and (as of Aug 2026)
+  the embed page footer — `embed/[topic]/[slug].astro` had kept rendering
+  `socials.sponsor` on all 44 syndicated embeds. Both links **remain in
+  `src/data/site.ts`** (`socials.stripe`, `socials.sponsor`), just unrendered.
 - **Restore plan** (after the search concludes): re-link `/consulting` in the
   header + homepage, and re-render the `site.ts` monetization links.
 
@@ -252,3 +266,27 @@ For multi-step tasks, state a brief plan:
 ```
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
+
+---
+
+## Security posture (established Aug 2026)
+
+- **`/admin` is a dev-only route.** `src/pages/admin/[...path].astro` returns no
+  paths outside `astro dev`, so it is never built into `dist/`. It queries
+  Supabase with the anon key, which Astro inlines into any bundle it ships —
+  publishing the page would hand those queries to every visitor whatever the
+  passcode said. Do not move it back under a static path.
+- **Supabase RLS is the real access control.** `anon` has INSERT only on
+  `subscribers`, `feedback`, `chart_events` and `pipeline_logs`, SELECT only on
+  `chart_stats`, and EXECUTE on the two `security definer` RPCs. There are no
+  DELETE policies. Public SELECT on `subscribers`/`feedback`/`chart_events`/
+  `content_drafts` was open until Aug 2026 — do not re-add it.
+  - Still open: `content_drafts insert` is public, pending a check of which key
+    `content-machine-orchestrator` writes with. Move that writer to
+    `service_role` and drop the policy.
+- **The CV phone number is env-gated.** `SHOW_PHONE` in `cv.astro` reads
+  `CV_INCLUDE_PHONE`, and `build-cv.mjs` refuses to write `dist/` or `public/`
+  when it is set. Build a private copy with:
+  `CV_INCLUDE_PHONE=1 CV_OUT=~/cv-private.pdf npm run build && npm run build:cv`
+- **Outstanding:** rotate the Resend key (`resend-api-key-website` in Keychain);
+  it was shared in chat.

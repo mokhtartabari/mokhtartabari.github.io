@@ -1,4 +1,5 @@
-export const getDeviceInfo = () => {
+// Internal to logChartEvent; not exported (no external callers).
+const getDeviceInfo = () => {
   const ua = navigator.userAgent;
   let device = "Desktop";
   let os = "Unknown";
@@ -25,7 +26,8 @@ export const getDeviceInfo = () => {
   return { device, os, browser };
 };
 
-export const getGeoLocation = async () => {
+// Internal to logChartEvent; not exported (no external callers).
+const getGeoLocation = async () => {
   try {
     const cached = sessionStorage.getItem("visitor_geo");
     if (cached) return JSON.parse(cached);
