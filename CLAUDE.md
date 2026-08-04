@@ -271,11 +271,13 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 ## Security posture (established Aug 2026)
 
-- **`/admin` is a dev-only route.** `src/pages/admin/[...path].astro` returns no
-  paths outside `astro dev`, so it is never built into `dist/`. It queries
-  Supabase with the anon key, which Astro inlines into any bundle it ships —
-  publishing the page would hand those queries to every visitor whatever the
-  passcode said. Do not move it back under a static path.
+- **`/admin` is published, behind Supabase Auth.** It was briefly dev-only,
+  because its gate was a client-side passcode and every query used the anon key.
+  It now signs in via `/auth/v1/token` and queries with the resulting JWT, and
+  the RLS policies are scoped to the owner's email. See `docs/ADMIN_AUTH.md` —
+  especially the note that plain `to authenticated` policies are unsafe while
+  signups are open. If the page ever goes back to querying with the anon key, it
+  must stop being built; CI fails the build if a passcode gate reappears.
 - **Supabase RLS is the real access control.** `anon` has INSERT only on
   `subscribers`, `feedback`, `chart_events` and `pipeline_logs`, SELECT only on
   `chart_stats`, and EXECUTE on the two `security definer` RPCs. There are no
