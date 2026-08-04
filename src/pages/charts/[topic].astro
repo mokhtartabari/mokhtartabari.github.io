@@ -615,7 +615,7 @@ function inlineSvg(chart: ChartEntry): string | null {
     updateCardBadges(card, stat);
 
     try {
-      await fetch(`${supabaseUrl}/rest/v1/rpc/increment_chart_metric`, {
+      const res = await fetch(`${supabaseUrl}/rest/v1/rpc/increment_chart_metric`, {
         method: "POST",
         headers: {
           "apikey": supabaseAnonKey,
@@ -624,6 +624,9 @@ function inlineSvg(chart: ChartEntry): string | null {
         },
         body: JSON.stringify({ chart_slug: slug, metric_name: metric }),
       });
+      // fetch only rejects on network failure, so an RLS/500 rejection would
+      // otherwise leave the optimistic bump above standing.
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
     } catch (err) {
       console.warn(`Failed to record ${metric} for ${slug}:`, err);
       if (metric === "views") stat.views--;
@@ -636,15 +639,7 @@ function inlineSvg(chart: ChartEntry): string | null {
   let activeObserver: IntersectionObserver | null = null;
   const timers = new Map<HTMLElement, number>();
 
-  const analyticsSetup = async () => {
-    if (!supabaseUrl || !supabaseAnonKey) return;
-
-    const cards = Array.from(document.querySelectorAll<HTMLElement>(".chart-card"));
-    if (!cards.length) return;
-
-    const slugs = cards.map((c) => c.dataset.slug).filter(Boolean);
-    if (!slugs.length) return;
-
+  const teardownAnalytics = () => {
     if (activeObserver) {
       activeObserver.disconnect();
       activeObserver = null;
@@ -653,6 +648,21 @@ function inlineSvg(chart: ChartEntry): string | null {
       clearTimeout(timerId);
     }
     timers.clear();
+  };
+
+  const analyticsSetup = async () => {
+    // Tear down first, unconditionally: navigating to a page with no charts used
+    // to skip this via the early returns below, leaving the previous page's
+    // observer attached to detached nodes with a view timer still pending.
+    teardownAnalytics();
+
+    if (!supabaseUrl || !supabaseAnonKey) return;
+
+    const cards = Array.from(document.querySelectorAll<HTMLElement>(".chart-card"));
+    if (!cards.length) return;
+
+    const slugs = cards.map((c) => c.dataset.slug).filter(Boolean);
+    if (!slugs.length) return;
 
     // 1. Fetch stats
     try {
@@ -761,6 +771,19 @@ function inlineSvg(chart: ChartEntry): string | null {
   };
 
   // ── Lightbox ─────────────────────────────────────────────────────────
+  // The two document-level listeners below outlive the page they were bound on,
+  // because a swap replaces <body> but not `document`. Left in place they keep a
+  // stale lightbox reachable: open a chart, hit Back, press an arrow key, and the
+  // old handler runs open() against the *new* page and locks its scroll. Scoping
+  // them to an AbortController lets astro:before-swap drop them cleanly.
+  let lbAbort: AbortController | null = null;
+
+  const teardownLightbox = () => {
+    lbAbort?.abort();
+    lbAbort = null;
+    document.body.style.overflow = "";
+  };
+
   const lightboxSetup = () => {
     const cards = Array.from(
       document.querySelectorAll<HTMLElement>(".chart-card"),
@@ -771,6 +794,8 @@ function inlineSvg(chart: ChartEntry): string | null {
     // handlers doubled, a click fires applyZoom() twice and cancels itself out.
     if (!lb || !cards.length || lb.dataset.lbBound === "1") return;
     lb.dataset.lbBound = "1";
+    lbAbort = new AbortController();
+    const lbSignal = lbAbort.signal;
     const lbImg = document.getElementById("lb-img") as HTMLElement;
     const lbCaption = document.getElementById("lb-caption")!;
     const lbCounter = document.getElementById("lb-counter")!;
@@ -1006,7 +1031,9 @@ function inlineSvg(chart: ChartEntry): string | null {
       const lbNative = document.getElementById("lb-share-native") as HTMLButtonElement;
       lbNative.dataset.url = sharePage;
       lbNative.dataset.title = card.dataset.title ?? "Chart";
-      if (navigator.share) lbNative.classList.remove("hidden");
+      // typeof, not truthiness: TS types navigator.share as always present, but
+      // it genuinely is undefined on desktop Firefox and older Safari.
+      if (typeof navigator.share === "function") lbNative.classList.remove("hidden");
       lbEmbedBtn.dataset.url = sharePage;
       lbEmbedBtn.dataset.title = card.dataset.title ?? "Chart";
       (document.getElementById("lb-share-copy") as HTMLButtonElement).dataset.url = sharePage;
@@ -1105,7 +1132,7 @@ function inlineSvg(chart: ChartEntry): string | null {
       const dWrap = document.getElementById("lb-download-wrap");
       const eWrap = document.getElementById("lb-embed-wrap");
       if ((!dWrap || !dWrap.contains(t)) && (!eWrap || !eWrap.contains(t))) closeMenu();
-    });
+    }, { signal: lbSignal });
 
     // Handle download tracking
     lbDownloadLinks.addEventListener("click", (e) => {
@@ -1144,7 +1171,7 @@ function inlineSvg(chart: ChartEntry): string | null {
       if (e.key === "Escape") close();
       if (e.key === "ArrowLeft") open(current - 1);
       if (e.key === "ArrowRight") open(current + 1);
-    });
+    }, { signal: lbSignal });
 
     // Touch swipe → prev/next. Disabled while zoomed so a pan gesture pans the
     // image (native scroll) instead of jumping to the next/previous chart.
@@ -1163,5 +1190,12 @@ function inlineSvg(chart: ChartEntry): string | null {
     filterSetup();
     lightboxSetup();
     analyticsSetup();
+  });
+
+  // Drop the previous page's document-level listeners, timers and scroll lock
+  // before the swap replaces <body>.
+  document.addEventListener("astro:before-swap", () => {
+    teardownLightbox();
+    teardownAnalytics();
   });
 </script>

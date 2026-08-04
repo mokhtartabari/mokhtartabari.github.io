@@ -14,7 +14,17 @@ export default defineConfig({
     "/data/trade": "/charts/trade",
     "/data/employment": "/charts/employment",
   },
-  integrations: [mdx(), sitemap()],
+  integrations: [
+    mdx(),
+    sitemap({
+      // /embed/* is already noindex, and /consulting is deliberately unlinked —
+      // submitting either to crawlers works against both choices.
+      filter: (page) =>
+        !page.includes("/admin") &&
+        !page.includes("/embed/") &&
+        !page.includes("/consulting"),
+    }),
+  ],
   vite: {
     plugins: [tailwindcss()],
   },
