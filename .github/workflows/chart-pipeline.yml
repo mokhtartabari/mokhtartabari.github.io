@@ -232,6 +232,25 @@ jobs:
             git push origin HEAD
           fi
 
+      # A published chart that fails to generate must NOT stay green: the site
+      # would silently serve the stale PNG from the last good run (this happened
+      # — economic_engine_stacked.png with a missing R package). The good charts
+      # were already committed above; now fail the run so the 3-strike notifier
+      # and the dashboard see it.
+      - name: Fail if any published chart is missing
+        run: |
+          if [ -f .failed-charts ]; then
+            echo "::error::These published charts failed to generate (stale versions remain live):"
+            sed 's/^/::error::  /' .failed-charts
+            exit 1
+          fi
+          echo "All published charts generated."
+
+      # Deliberately AFTER the missing-chart gate, and with no `if: always()`.
+      # Dispatching first meant the site published the reduced chart set ~2
+      # minutes before the failure signal arrived. Now a bad run leaves the
+      # live site alone; the good charts are already committed, so the daily
+      # backstop cron (or a manual re-run) ships them once you have looked.
       - name: Trigger website rebuild
         env:
           GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
@@ -246,20 +265,6 @@ jobs:
           else
             echo "Could not trigger an immediate rebuild; the website's daily backstop will pick it up."
           fi
-
-      # A published chart that fails to generate must NOT stay green: the site
-      # would silently serve the stale PNG from the last good run (this happened
-      # — economic_engine_stacked.png with a missing R package). The good charts
-      # were already committed above; now fail the run so the 3-strike notifier
-      # and the dashboard see it.
-      - name: Fail if any published chart is missing
-        run: |
-          if [ -f .failed-charts ]; then
-            echo "::error::These published charts failed to generate (stale versions remain live):"
-            sed 's/^/::error::  /' .failed-charts
-            exit 1
-          fi
-          echo "All published charts generated."
 
       - name: Create review notification
         if: inputs.review_issue && success()
@@ -350,9 +355,16 @@ jobs:
       - name: Log run to dashboard
         if: always()
         env:
-          SB_URL: "https://vxgncxkneybpuwahfzhz.supabase.co"
-          SB_KEY: "sb_publishable_0dfCL41AUOrrOlv63a2GNQ_go8rqQAZ"
+          # Inherited from the calling repo (callers use `secrets: inherit`).
+          # Skipped rather than failed when absent — this is telemetry, and it
+          # must never take down a chart run.
+          SB_URL: ${{ secrets.SUPABASE_URL }}
+          SB_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
+          if [ -z "$SB_URL" ] || [ -z "$SB_KEY" ]; then
+            echo "Supabase creds not configured for this repo; skipping dashboard log."
+            exit 0
+          fi
           end=$(date +%s); start=${PIPELINE_START:-$end}; dur=$((end - start))
           [ "${{ job.status }}" = "success" ] && st=success || st=failure
           curl -s -X POST "$SB_URL/rest/v1/pipeline_logs" \
@@ -360,12 +372,18 @@ jobs:
             -H "Content-Type: application/json" -H "Prefer: return=minimal" \
             -d "{\"pipeline_name\":\"${{ inputs.topic }}\",\"status\":\"$st\",\"message\":\"${{ github.event_name }} run #${{ github.run_number }}\",\"duration_seconds\":$dur}" || true
 
+      # Only github-hosted runners get a new IP on retry. Every caller currently
+      # passes `runner: self-hosted`, which is one machine on one residential
+      # address, so retrying there burns five runs chasing an IP change that
+      # cannot happen. ATTEMPT goes through env rather than shell interpolation,
+      # matching the geometry-lint step below.
       - name: Auto-retry on StatCan block (fresh runner IP)
-        if: failure() && steps.preflight.outcome == 'failure'
+        if: failure() && steps.preflight.outcome == 'failure' && runner.environment == 'github-hosted'
         env:
           GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+          ATTEMPT: ${{ github.event.client_payload.attempt || 1 }}
         run: |
-          attempt=${{ github.event.client_payload.attempt || 1 }}
+          attempt=$(printf '%d' "${ATTEMPT:-1}" 2>/dev/null || echo 1)
           if [ "$attempt" -lt 5 ]; then
             echo "StatCan blocked this runner (attempt $attempt) — re-launching on a fresh runner..."
             sleep 90

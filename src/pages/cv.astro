@@ -17,9 +17,11 @@ import { talks } from "~/data/talks";
 import { contact, teachingCertificates, computerSkills, service } from "~/data/cv";
 import "~/styles/global.css";
 
-// Privacy: keep the phone OFF the public web PDF (matches prior redaction).
-// Set true to build a private copy that includes it.
-const SHOW_PHONE = false;
+// Privacy: the phone stays OFF the public web PDF. This is env-driven rather
+// than a source constant so that flipping it cannot be committed by accident —
+// and build-cv.mjs refuses to write the published PDFs when it is on.
+// Build a private copy with:  CV_INCLUDE_PHONE=1 CV_OUT=~/cv-private.pdf npm run build:cv
+const SHOW_PHONE = import.meta.env.CV_INCLUDE_PHONE === "1";
 
 // ---- Employment, from about.ts ----------------------------------------------
 // Current = roles that are ongoing (Capilano). Previous appointments = the
