@@ -1,0 +1,73 @@
+name: PR checks
+
+# Build-only validation for pull requests. deploy.yml deliberately does NOT run
+# on pull_request — it publishes to Pages, and a PR must never deploy. That left
+# PRs with no CI at all, which is how a typecheck-ordering bug reached main in
+# #42 (astro check ran before the build, so the gitignored chart manifests it
+# imports did not exist yet).
+#
+# The steps mirror deploy.yml's build job, minus the artifact upload and the
+# dashboard log. Keep them in sync when deploy.yml changes.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Supabase vars are deliberately omitted: fetch-data.mjs skips its
+      # pipeline_logs writes when they are absent, so PR builds do not pollute
+      # the dashboard. GH_PAT is still needed or --strict fails the build.
+      - name: Build site (includes fetching data)
+        env:
+          GH_PAT: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: npm run build
+
+      # After the build: the chart manifests are gitignored and written by
+      # prebuild, so this fails on a fresh checkout if run first.
+      - name: Typecheck
+        run: npx astro check
+
+      - name: Assert the charts build is not gutted
+        env:
+          MIN_CHARTS: "50"
+        run: |
+          n=$(find public/charts -name '*.png' | wc -l | tr -d ' ')
+          echo "chart PNGs: $n (floor $MIN_CHARTS)"
+          if [ "$n" -lt "$MIN_CHARTS" ]; then
+            echo "::error::Only $n chart PNGs (expected ~70)."
+            exit 1
+          fi
+
+      - name: Assert /admin is not published
+        run: |
+          if [ -e dist/admin ]; then
+            echo "::error::/admin was built into dist/ — it must stay a dev-only route."
+            exit 1
+          fi
+          if grep -rq "admin123" dist/ 2>/dev/null; then
+            echo "::error::The admin passcode fallback appears in the build output."
+            exit 1
+          fi
+          echo "/admin correctly absent from the build."
