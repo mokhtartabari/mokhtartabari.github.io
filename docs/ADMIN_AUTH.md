@@ -42,8 +42,6 @@ create policy "owner reads" on public.content_drafts
   for select to authenticated using ((auth.jwt() ->> 'email') = 'OWNER_EMAIL');
 create policy "owner reads" on public.pipeline_logs
   for select to authenticated using ((auth.jwt() ->> 'email') = 'OWNER_EMAIL');
-create policy "owner reads" on public.chart_reactions
-  for select to authenticated using ((auth.jwt() ->> 'email') = 'OWNER_EMAIL');
 
 -- Writes the dashboard performs
 create policy "owner deletes" on public.subscribers
@@ -55,6 +53,9 @@ create policy "owner updates" on public.content_drafts
   using ((auth.jwt() ->> 'email') = 'OWNER_EMAIL')
   with check ((auth.jwt() ->> 'email') = 'OWNER_EMAIL');
 ```
+
+`chart_reactions` is deliberately absent: nothing reads it, since reactions only
+ever go through the `security definer` RPC. Eight policies total.
 
 `chart_stats` needs nothing extra — its existing public SELECT already covers
 the authenticated role, and the public chart pages depend on it.
@@ -69,6 +70,14 @@ and `pipeline_logs`, SELECT on `chart_stats`, and EXECUTE on the two
 
 CI enforces the page side: `.github/workflows/ci.yml` fails the build if a
 passcode or the old `admin_authorized` gate reappears in `dist/`.
+
+## Applied state (2026-08-04)
+
+Owner account created, public signups disabled, and all eight policies applied.
+Verified afterwards: the anon key reads 0 rows from `subscribers`, `feedback`,
+`chart_events`, `content_drafts` and `pipeline_logs`; `chart_stats` still
+returns rows for the public chart pages; `/auth/v1/signup` returns
+`422 signup_disabled`; a wrong password returns `400 invalid_credentials`.
 
 ## Verifying
 
