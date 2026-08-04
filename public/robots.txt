@@ -1,1 +1,5 @@
+User-agent: *
+Disallow: /admin/
+Disallow: /embed/
+
 Sitemap: https://mokhtartabari.github.io/sitemap.xml

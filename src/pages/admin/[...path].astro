@@ -10,6 +10,14 @@ import ratesManifest from "~/data/charts-manifest-rates.json";
 import housingManifest from "~/data/charts-manifest-housing.json";
 import energyManifest from "~/data/charts-manifest-energy.json";
 
+// DEV-ONLY ROUTE. This dashboard reads subscribers, feedback and content drafts
+// using the Supabase anon key, which Astro inlines into any bundle it ships —
+// so a published /admin hands those queries to every visitor, whatever the
+// passcode says. Returning no paths at build time keeps it out of `dist/`
+// entirely; run `npm run dev` and open /admin when you need it.
+export const getStaticPaths = () =>
+  import.meta.env.DEV ? [{ params: { path: undefined } }] : [];
+
 // Flat catalog of every published chart — the Studio uses it to show thumbnails
 // for the model's picks and to browse/swap attachments.
 const allManifests: any[] = [
@@ -328,7 +336,9 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
 <script>
   const SB_URL = import.meta.env.PUBLIC_SUPABASE_URL;
   const SB_KEY = import.meta.env.PUBLIC_SUPABASE_ANON_KEY;
-  const ADMIN_PASSCODE = import.meta.env.PUBLIC_ADMIN_PASSCODE || "admin123";
+  // No fallback on purpose: an unset passcode must lock the gate, not open it
+  // with a value anyone can read in the source.
+  const ADMIN_PASSCODE = import.meta.env.PUBLIC_ADMIN_PASSCODE;
 
   // ===================== CONTENT STUDIO =====================
   const CHART_CATALOG = (() => {
@@ -336,7 +346,15 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     catch { return []; }
   })();
   const catBySlug: Record<string, any> = Object.fromEntries(CHART_CATALOG.map((c: any) => [c.slug, c]));
-  const escH = (s: string) => (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  // Quotes matter: most of these values land in quoted attributes, and every
+  // table below is writable by anonymous visitors through the public forms.
+  const escH = (s: unknown) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
 
   const chartThumb = (slug: string) => {
     const c = catBySlug[slug];
@@ -358,7 +376,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     const thumbs = (d.attach || []).map(chartThumb).join("");
     const xText = d.x_post || "";
     return `
-      <article class="rounded-2xl border border-default bg-elevated p-6 space-y-5 shadow-sm" data-id="${d.id}" data-primary="${(d.attach && d.attach[0]) || ""}">
+      <article class="rounded-2xl border border-default bg-elevated p-6 space-y-5 shadow-sm" data-id="${escH(d.id)}" data-primary="${escH((d.attach && d.attach[0]) || "")}">
         <header class="flex items-start justify-between gap-3 flex-wrap">
           <div>
             <div class="flex items-center gap-2">
@@ -477,11 +495,6 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     }
   };
 
-  const studioToggle = document.getElementById("studio-show-posted");
-  if (studioToggle && !studioToggle.dataset.bound) {
-    studioToggle.dataset.bound = "true";
-    studioToggle.addEventListener("change", loadStudio);
-  }
 
   // Simple Page Auth Gating logic
   const authCheck = () => {
@@ -499,34 +512,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     }
   };
 
-  const loginForm = document.getElementById("login-form") as HTMLFormElement | null;
-  const loginError = document.getElementById("login-error");
-  if (loginForm && !loginForm.dataset.bound) {
-    loginForm.dataset.bound = "true";
-    loginForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const passcodeEl = document.getElementById("passcode") as HTMLInputElement;
-      if (passcodeEl.value === ADMIN_PASSCODE) {
-        sessionStorage.setItem("admin_authorized", "true");
-        loginError?.classList.add("hidden");
-        authCheck();
-      } else {
-        loginError?.classList.remove("hidden");
-        passcodeEl.value = "";
-        passcodeEl.focus();
-      }
-    });
-  }
 
-  // Logout button
-  const logoutBtn = document.getElementById("btn-logout");
-  if (logoutBtn && !logoutBtn.dataset.bound) {
-    logoutBtn.dataset.bound = "true";
-    logoutBtn.addEventListener("click", () => {
-      sessionStorage.removeItem("admin_authorized");
-      authCheck();
-    });
-  }
 
   // Self-Exclusion Toggle Switch
   const setupExclusionToggle = () => {
@@ -558,31 +544,9 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     updateSwitchState();
   };
 
-  // Switch tabs
-  const tabButtons = document.querySelectorAll<HTMLButtonElement>("nav[aria-label='Dashboard Tabs'] button");
-  const panels = document.querySelectorAll<HTMLDivElement>("#panels .panel");
-
-  tabButtons.forEach((btn) => {
-    if (btn.dataset.bound) return;
-    btn.dataset.bound = "true";
-    btn.addEventListener("click", () => {
-      const targetIdx = parseInt(btn.dataset.tab || "0");
-      tabButtons.forEach((b, idx) => {
-        if (idx === targetIdx) {
-          b.classList.remove("border-transparent", "text-muted", "hover:text-fg");
-          b.classList.add("border-accent-500", "text-fg");
-        } else {
-          b.classList.add("border-transparent", "text-muted", "hover:text-fg");
-          b.classList.remove("border-accent-500", "text-fg");
-        }
-      });
-      panels.forEach((p, idx) => {
-        p.classList.toggle("hidden", idx !== targetIdx);
-      });
-    });
-  });
 
   // DB Data Load Fetching
+  let latestSubscribers: any[] = [];
   const loadDashboardData = async () => {
     if (!SB_URL || !SB_KEY) return;
     loadStudio();
@@ -600,10 +564,10 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
       } else {
         tblSub.innerHTML = subscribers.map((sub: any) => `
           <tr class="hover:bg-neutral-50 dark:hover:bg-neutral-900/40">
-            <td class="py-3 font-medium">${sub.email}</td>
+            <td class="py-3 font-medium">${escH(sub.email)}</td>
             <td class="py-3 text-muted">${new Date(sub.created_at).toLocaleDateString()}</td>
             <td class="py-3 text-right">
-              <button data-id="${sub.id}" class="btn-sub-delete text-red-500 hover:underline text-xs font-semibold">
+              <button data-id="${escH(sub.id)}" class="btn-sub-delete text-red-500 hover:underline text-xs font-semibold">
                 Delete
               </button>
             </td>
@@ -623,16 +587,16 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
           <article class="p-6 rounded-2xl border border-default bg-elevated space-y-4 shadow-sm relative group">
             <div class="flex justify-between items-baseline flex-wrap gap-2">
               <span class="text-xs font-semibold text-accent-600 dark:text-accent-400">
-                ${fb.email ? fb.email : "Anonymous Visitor"}
+                ${fb.email ? escH(fb.email) : "Anonymous Visitor"}
               </span>
               <span class="text-xs text-muted">
                 ${new Date(fb.created_at).toLocaleString()}
               </span>
             </div>
-            <p class="text-sm text-fg leading-relaxed whitespace-pre-wrap">${fb.message}</p>
+            <p class="text-sm text-fg leading-relaxed whitespace-pre-wrap">${escH(fb.message)}</p>
             <div class="flex items-center gap-3 pt-2 border-t border-default/40">
-              ${fb.email ? `<a href="mailto:${fb.email}?subject=Feedback regarding charts website" class="text-xs font-semibold text-accent-600 dark:text-accent-400 hover:underline">Reply via Email</a>` : ""}
-              <button data-id="${fb.id}" class="btn-fb-delete text-red-500 hover:underline text-xs font-semibold ml-auto">
+              ${fb.email ? `<a href="mailto:${escH(fb.email)}?subject=Feedback regarding charts website" class="text-xs font-semibold text-accent-600 dark:text-accent-400 hover:underline">Reply via Email</a>` : ""}
+              <button data-id="${escH(fb.id)}" class="btn-fb-delete text-red-500 hover:underline text-xs font-semibold ml-auto">
                 Delete Message
               </button>
             </div>
@@ -661,14 +625,18 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
         });
       });
 
-      // Email clipboard copy
-      document.getElementById("btn-sub-copy")!.addEventListener("click", () => {
-        const emails = subscribers.map((s: any) => s.email).join(", ");
-        navigator.clipboard.writeText(emails);
-        const copyBtn = document.getElementById("btn-sub-copy")!;
-        copyBtn.textContent = "Copied!";
-        setTimeout(() => { copyBtn.textContent = "Copy all emails"; }, 2000);
-      });
+      // Email clipboard copy. loadDashboardData() re-runs after every delete, so
+      // this binds once and reads the list through latestSubscribers instead.
+      latestSubscribers = subscribers;
+      const copyBtn = document.getElementById("btn-sub-copy")!;
+      if (!copyBtn.dataset.bound) {
+        copyBtn.dataset.bound = "true";
+        copyBtn.addEventListener("click", () => {
+          navigator.clipboard.writeText(latestSubscribers.map((s: any) => s.email).join(", "));
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => { copyBtn.textContent = "Copy all emails"; }, 2000);
+        });
+      }
 
       // 3. Fetch chart aggregates
       const statsRes = await fetch(`${SB_URL}/rest/v1/chart_stats?select=*&order=views.desc`, { headers });
@@ -694,7 +662,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
           const utility = s.views > 0 ? ((s.downloads / s.views) * 100).toFixed(1) : "0.0";
           return `
             <tr class="hover:bg-neutral-50 dark:hover:bg-neutral-900/40">
-              <td class="py-3 font-mono text-xs">${s.slug}</td>
+              <td class="py-3 font-mono text-xs">${escH(s.slug)}</td>
               <td class="py-3 text-right font-medium">${s.views.toLocaleString()}</td>
               <td class="py-3 text-right font-medium">${s.downloads.toLocaleString()}</td>
               <td class="py-3 text-right text-muted">${utility}%</td>
@@ -739,10 +707,10 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
                 <div class="space-y-1 min-w-0 flex-1">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="w-1.5 h-1.5 rounded-full ${statusColor}"></span>
-                    <span class="font-mono font-semibold uppercase tracking-wider text-[10px] text-muted">${log.pipeline_name}</span>
+                    <span class="font-mono font-semibold uppercase tracking-wider text-[10px] text-muted">${escH(log.pipeline_name)}</span>
                     <span class="font-mono text-[10px] text-muted">(${duration})</span>
                   </div>
-                  <p class="text-fg font-medium text-[11px] leading-tight break-words" title="${log.message}">${log.message}</p>
+                  <p class="text-fg font-medium text-[11px] leading-tight break-words" title="${escH(log.message)}">${escH(log.message)}</p>
                 </div>
                 <span class="text-muted text-[10px] whitespace-nowrap">${timeAgo(log.created_at)}</span>
               </div>
@@ -790,7 +758,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
         } else {
           el.innerHTML = sorted.slice(0, 10).map(([k, v]) => `
             <tr>
-              <td class="py-2.5 font-medium">${k}</td>
+              <td class="py-2.5 font-medium">${escH(k)}</td>
               <td class="py-2.5 text-right font-mono text-xs w-24">${v.toLocaleString()}</td>
             </tr>
           `).join("");
@@ -815,7 +783,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
             return `
               <div class="space-y-1">
                 <div class="flex justify-between text-xs font-medium">
-                  <span>${k}</span>
+                  <span>${escH(k)}</span>
                   <span class="text-muted">${v} (${pct}%)</span>
                 </div>
                 <div class="h-2 w-full rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
@@ -869,14 +837,87 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     }
   };
 
-  // Run Auth check on page load & Astro swaps
-  authCheck();
-  setupExclusionToggle();
+  // Every block below is dataset-guarded, so re-running is safe — and it has
+  // to re-run on astro:page-load, because the script itself executes only
+  // once per session while a client-side visit hands us a brand-new DOM.
+  const bindControls = () => {
+    const studioToggle = document.getElementById("studio-show-posted");
+    if (studioToggle && !studioToggle.dataset.bound) {
+      studioToggle.dataset.bound = "true";
+      studioToggle.addEventListener("change", loadStudio);
+    }
 
-  document.addEventListener("astro:page-load", () => {
-    authCheck();
+    const loginForm = document.getElementById("login-form") as HTMLFormElement | null;
+    const loginError = document.getElementById("login-error");
+    if (loginForm && !loginForm.dataset.bound) {
+      loginForm.dataset.bound = "true";
+      loginForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const passcodeEl = document.getElementById("passcode") as HTMLInputElement;
+        if (!ADMIN_PASSCODE) {
+          if (loginError) {
+            loginError.textContent = "PUBLIC_ADMIN_PASSCODE is not set in .env — the gate is disabled.";
+            loginError.classList.remove("hidden");
+          }
+          passcodeEl.value = "";
+          return;
+        }
+        if (passcodeEl.value === ADMIN_PASSCODE) {
+          sessionStorage.setItem("admin_authorized", "true");
+          loginError?.classList.add("hidden");
+          authCheck();
+        } else {
+          loginError?.classList.remove("hidden");
+          passcodeEl.value = "";
+          passcodeEl.focus();
+        }
+      });
+    }
+
+    // Logout button
+    const logoutBtn = document.getElementById("btn-logout");
+    if (logoutBtn && !logoutBtn.dataset.bound) {
+      logoutBtn.dataset.bound = "true";
+      logoutBtn.addEventListener("click", () => {
+        sessionStorage.removeItem("admin_authorized");
+        authCheck();
+      });
+    }
+
+    // Switch tabs
+    const tabButtons = document.querySelectorAll<HTMLButtonElement>("nav[aria-label='Dashboard Tabs'] button");
+    const panels = document.querySelectorAll<HTMLDivElement>("#panels .panel");
+
+    tabButtons.forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", () => {
+        const targetIdx = parseInt(btn.dataset.tab || "0");
+        tabButtons.forEach((b, idx) => {
+          if (idx === targetIdx) {
+            b.classList.remove("border-transparent", "text-muted", "hover:text-fg");
+            b.classList.add("border-accent-500", "text-fg");
+          } else {
+            b.classList.add("border-transparent", "text-muted", "hover:text-fg");
+            b.classList.remove("border-accent-500", "text-fg");
+          }
+        });
+        panels.forEach((p, idx) => {
+          p.classList.toggle("hidden", idx !== targetIdx);
+        });
+      });
+    });
+  };
+
+  // Bind + auth-check on first paint and on every Astro swap.
+  const initAdmin = () => {
+    bindControls();
     setupExclusionToggle();
-  });
+    authCheck();
+  };
+
+  initAdmin();
+  document.addEventListener("astro:page-load", initAdmin);
 </script>
 
 <style>

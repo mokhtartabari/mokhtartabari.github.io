@@ -123,7 +123,11 @@ const pathname = Astro.url.pathname.replace(/\/$/, "") || "/";
   const setupMobileMenu = () => {
     const toggle = document.getElementById("mobile-menu-toggle");
     const menu = document.getElementById("mobile-menu");
-    if (!toggle || !menu) return;
+    // astro:page-load also fires on the initial load, so without this guard the
+    // toggle binds twice and the second listener immediately undoes the first.
+    if (!toggle || !menu || toggle.dataset.menuBound) return;
+    toggle.dataset.menuBound = "true";
+
     toggle.addEventListener("click", () => {
       const isOpen = !menu.classList.contains("hidden");
       menu.classList.toggle("hidden");

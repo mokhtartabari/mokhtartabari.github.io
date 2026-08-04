@@ -197,7 +197,10 @@ const services = [
     const form = document.getElementById("consulting-form") as HTMLFormElement | null;
     const status = document.getElementById("form-status");
 
-    if (!form || !status || !SB_URL || !SB_KEY) return;
+    // astro:page-load also fires on the initial load, so without this guard the
+    // handler binds twice and every inquiry is submitted as two identical rows.
+    if (!form || !status || !SB_URL || !SB_KEY || form.dataset.bound) return;
+    form.dataset.bound = "true";
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
