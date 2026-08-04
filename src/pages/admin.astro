@@ -244,6 +244,21 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
             </div>
           </div>
 
+          <!-- The intersection: who, from where, how often, over time -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-3">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">New &amp; returning by place, over time</h2>
+                <p class="text-xs text-muted">
+                  One panel per place, same axes throughout so panels are comparable.
+                  Frequency is sessions per visitor. Uses the location detail selected above.
+                </p>
+              </div>
+              <div class="flex items-center gap-4 text-xs text-muted" id="ov-sm-legend"></div>
+            </div>
+            <div id="ov-smallmult" class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4"></div>
+          </div>
+
           <!-- What is changing, rather than what is biggest -->
           <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
             <div class="flex items-baseline justify-between flex-wrap gap-3">
@@ -1204,6 +1219,71 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     document.getElementById("ov-steps")!.innerHTML = barList(asRows(step), 6);
   };
 
+  // Small multiples: one panel per place, new vs returning over the range.
+  // Every panel shares one y-scale — per-panel scaling would make a place with
+  // 2 visitors look identical to one with 40, which is the whole comparison.
+  const renderSmallMultiples = (rows: any[], days: string[], firstSeen: Map<string, string>) => {
+    const host = document.getElementById("ov-smallmult")!;
+    const legend = document.getElementById("ov-sm-legend")!;
+    legend.innerHTML =
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S1}"></span>New</span>` +
+      `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S2}"></span>Returning</span>`;
+
+    type Cell = { n: Set<string>; r: Set<string> };
+    const byPlace = new Map<string, { days: Map<string, Cell>; visitors: Set<string>; sessions: Set<string>; newV: Set<string>; retV: Set<string> }>();
+    for (const r of rows) {
+      if (!r.visitor_id) continue;
+      const place = placeLabel(r, ovGeoLevel);
+      const d = dayKey(r.created_at);
+      if (!byPlace.has(place)) byPlace.set(place, { days: new Map(), visitors: new Set(), sessions: new Set(), newV: new Set(), retV: new Set() });
+      const p = byPlace.get(place)!;
+      if (!p.days.has(d)) p.days.set(d, { n: new Set(), r: new Set() });
+      const isNew = firstSeen.get(r.visitor_id) === d;
+      (isNew ? p.days.get(d)!.n : p.days.get(d)!.r).add(r.visitor_id);
+      (isNew ? p.newV : p.retV).add(r.visitor_id);
+      p.visitors.add(r.visitor_id);
+      if (r.session_id) p.sessions.add(r.session_id);
+    }
+    if (!byPlace.size) {
+      host.innerHTML = `<p class="text-sm text-muted py-10 text-center col-span-full">No located visitors in this range yet.</p>`;
+      return;
+    }
+
+    const places = [...byPlace.entries()].sort((a, b) => b[1].visitors.size - a[1].visitors.size).slice(0, 8);
+    const shared = Math.max(1, ...places.flatMap(([, p]) =>
+      days.map((d) => Math.max(p.days.get(d)?.n.size ?? 0, p.days.get(d)?.r.size ?? 0))));
+
+    const spark = (vals: number[], colour: string) => {
+      const W = 240, H = 44;
+      const x = (i: number) => (days.length <= 1 ? W / 2 : (i / (days.length - 1)) * W);
+      const y = (v: number) => H - (v / shared) * (H - 4) - 2;
+      return `<path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("")}"
+                fill="none" stroke="${colour}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    };
+
+    host.innerHTML = places.map(([place, p]) => {
+      const nVals = days.map((d) => p.days.get(d)?.n.size ?? 0);
+      const rVals = days.map((d) => p.days.get(d)?.r.size ?? 0);
+      const freq = p.visitors.size ? (p.sessions.size / p.visitors.size).toFixed(1) : "0.0";
+      const retPct = p.visitors.size ? Math.round((p.retV.size / p.visitors.size) * 100) : 0;
+      return `<div class="rounded-xl border border-default p-3 space-y-1.5">
+        <p class="text-xs font-medium truncate text-fg" title="${escH(place)}">${escH(place)}</p>
+        <svg viewBox="0 0 240 44" class="w-full h-11" role="img"
+             aria-label="${escH(place)}: ${p.newV.size} new and ${p.retV.size} returning visitors over the range">
+          ${spark(rVals, S2)}${spark(nVals, S1)}
+        </svg>
+        <p class="text-[11px] text-muted tabular-nums">
+          ${nf(p.visitors.size)} visitor${p.visitors.size === 1 ? "" : "s"} ·
+          ${escH(freq)} sessions each ·
+          ${retPct}% returning
+        </p>
+      </div>`;
+    }).join("");
+    // Panels share a scale, so say what it is — otherwise the shapes are unanchored.
+    legend.insertAdjacentHTML("beforeend",
+      `<span class="text-muted">peak ${nf(shared)}/day, shared scale</span>`);
+  };
+
   const kpi = (label: string, value: string, delta: number | null, hint: string) => {
     const arrow = delta === null ? "" : delta > 0 ? "▲" : delta < 0 ? "▼" : "•";
     const tone = delta === null || delta === 0 ? "text-muted"
@@ -1285,6 +1365,7 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     const allKept = (pv.length ? pv : ce).filter(keep);
     const firstSeen = firstSeenMap(allKept);
     renderNewReturning(pvR.length ? pvR : ceR, days, firstSeen);
+    renderSmallMultiples((pvR.length ? pvR : ceR).filter((r) => r.city || r.country), days, firstSeen);
     renderCohorts(allKept, firstSeen);
     renderMovers(pv.length ? pv.filter(keep) : ce.filter(keep), cut);
     renderRhythm(pvR.length ? pvR : ceR);
