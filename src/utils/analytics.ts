@@ -73,24 +73,76 @@ const getDeviceInfo = () => {
   return { device, os, browser };
 };
 
-// One lookup per session, cached. Never blocks a page render.
-const getGeoLocation = async () => {
+type Geo = {
+  city: string; region: string; region_code: string;
+  country: string; country_code: string;
+  latitude: number | null; longitude: number | null;
+  timezone: string; org: string;
+};
+
+const UNKNOWN_GEO: Geo = {
+  city: "Unknown", region: "", region_code: "", country: "Unknown",
+  country_code: "", latitude: null, longitude: null, timezone: "", org: "",
+};
+
+// One lookup per session, cached, never blocking a render.
+//
+// ipwho.is is primary: no key, and it returns region/lat/lon/timezone/ISP where
+// ipapi.co gave only city+country. ipapi.co stays as a fallback, but it is the
+// reason 173 of 366 June events have no location — its free tier rate-limits
+// silently and the old code turned every failure into "Unknown".
+//
+// Coordinates are the IP block's city centroid, not a device position.
+const getGeoLocation = async (): Promise<Geo> => {
   try {
     const cached = sessionStorage.getItem("visitor_geo");
     if (cached) return JSON.parse(cached);
+  } catch { /* private mode — just look it up again */ }
 
-    const res = await fetch("https://ipapi.co/json/");
-    if (!res.ok) throw new Error("Geo fetch failed");
-    const data = await res.json();
-    const geo = {
-      country: data.country_name || "Unknown",
-      city: data.city || "Unknown",
+  const fromIpwho = async (): Promise<Geo | null> => {
+    const res = await fetch("https://ipwho.is/");
+    if (!res.ok) return null;
+    const d = await res.json();
+    if (!d?.success) return null;
+    return {
+      city: d.city || "Unknown",
+      region: d.region || "",
+      region_code: d.region_code || "",
+      country: d.country || "Unknown",
+      country_code: d.country_code || "",
+      latitude: typeof d.latitude === "number" ? d.latitude : null,
+      longitude: typeof d.longitude === "number" ? d.longitude : null,
+      timezone: d.timezone?.id || "",
+      org: d.connection?.org || d.connection?.isp || "",
     };
-    sessionStorage.setItem("visitor_geo", JSON.stringify(geo));
-    return geo;
-  } catch (err) {
-    return { country: "Unknown", city: "Unknown" };
-  }
+  };
+
+  const fromIpapi = async (): Promise<Geo | null> => {
+    const res = await fetch("https://ipapi.co/json/");
+    if (!res.ok) return null;
+    const d = await res.json();
+    if (d?.error) return null;
+    return {
+      ...UNKNOWN_GEO,
+      city: d.city || "Unknown",
+      region: d.region || "",
+      region_code: d.region_code || "",
+      country: d.country_name || "Unknown",
+      country_code: d.country_code || "",
+      latitude: typeof d.latitude === "number" ? d.latitude : null,
+      longitude: typeof d.longitude === "number" ? d.longitude : null,
+      timezone: d.timezone || "",
+      org: d.org || "",
+    };
+  };
+
+  let geo: Geo | null = null;
+  try { geo = await fromIpwho(); } catch { /* try the fallback */ }
+  if (!geo) { try { geo = await fromIpapi(); } catch { /* give up quietly */ } }
+  geo = geo ?? UNKNOWN_GEO;
+
+  try { sessionStorage.setItem("visitor_geo", JSON.stringify(geo)); } catch {}
+  return geo;
 };
 
 /** Referring hostname, or "Direct". Self-referrals are not acquisition. */
@@ -134,15 +186,22 @@ export const logPageView = async (supabaseUrl: string, supabaseKey: string) => {
   lastPath = path;
 
   const { device, os, browser } = getDeviceInfo();
-  const { country, city } = await getGeoLocation();
+  const geo = await getGeoLocation();
 
   await post(supabaseUrl, supabaseKey, "page_views", {
     visitor_id: visitorId(),
     session_id: sessionId(),
     path,
     referrer: referrerHost(),
-    country,
-    city,
+    country: geo.country,
+    country_code: geo.country_code,
+    city: geo.city,
+    region: geo.region,
+    region_code: geo.region_code,
+    latitude: geo.latitude,
+    longitude: geo.longitude,
+    timezone: geo.timezone,
+    org: geo.org,
     device,
     os,
     browser,
@@ -161,15 +220,17 @@ export const logChartEvent = async (
   if (!supabaseUrl || !supabaseKey) return;
 
   const { device, os, browser } = getDeviceInfo();
-  const { country, city } = await getGeoLocation();
+  const geo = await getGeoLocation();
 
   await post(supabaseUrl, supabaseKey, "chart_events", {
     chart_slug: slug,
     metric_type: metricType,
     visitor_id: visitorId(),
     session_id: sessionId(),
-    country,
-    city,
+    country: geo.country,
+    country_code: geo.country_code,
+    city: geo.city,
+    region: geo.region,
     device,
     os,
     browser,

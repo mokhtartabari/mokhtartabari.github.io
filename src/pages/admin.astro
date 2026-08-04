@@ -182,6 +182,27 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
             <div id="ov-trend" class="relative"></div>
           </div>
 
+          <!-- Where viewers were, day by day -->
+          <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
+            <div class="flex items-baseline justify-between flex-wrap gap-3">
+              <div>
+                <h2 class="font-serif text-lg font-semibold">Viewer locations over time</h2>
+                <p class="text-xs text-muted">One row per place, one column per day. Darker = more views.</p>
+              </div>
+              <div class="inline-flex rounded-xl border border-default p-1" role="group" aria-label="Location detail">
+                {[["city","City"],["region","Region"],["country","Country"]].map(([v,label],i) => (
+                  <button
+                    data-geo={v}
+                    aria-pressed={i === 0 ? "true" : "false"}
+                    class="ov-geo-level px-3 py-1.5 rounded-lg text-xs font-medium transition-colors aria-pressed:bg-accent-600 aria-pressed:text-white text-muted hover:text-fg"
+                  >{label}</button>
+                ))}
+              </div>
+            </div>
+            <div id="ov-geo-timeline" class="relative overflow-x-auto"></div>
+            <div id="ov-geo-scale" class="flex items-center gap-2 text-[11px] text-muted"></div>
+          </div>
+
           <div class="grid lg:grid-cols-2 gap-6">
             <div class="p-6 rounded-2xl border border-default bg-elevated space-y-4">
               <h2 class="font-serif text-lg font-semibold">Most-visited pages</h2>
@@ -773,6 +794,108 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
     svg.addEventListener("mouseleave", hide);
   };
 
+  // Sequential ramp: one hue, monotone lightness. Dark mode flips the anchor so
+  // "more" is brighter against a dark surface rather than darker into it.
+  // Steps chosen for even OKLab lightness spacing (gaps ~0.11–0.17), not by eye —
+  // the first pair of the previous dark ramp differed by 0.098 and the low end
+  // read as one flat block.
+  const GEO_STEPS_LIGHT = ["#e0e7ff", "#a5b4fc", "#818cf8", "#4f46e5", "#312e81"];
+  const GEO_STEPS_DARK  = ["#312e81", "#4f46e5", "#818cf8", "#a5b4fc", "#e0e7ff"];
+  let ovGeoLevel: "city" | "region" | "country" = "city";
+
+  // Finest label the row actually supports — "Vancouver, BC · Canada" when the
+  // region is known, gracefully shorter when it is not.
+  const placeLabel = (r: any, level: string) => {
+    const city = r.city && r.city !== "Unknown" ? r.city : "";
+    const region = r.region || r.region_code || "";
+    const country = r.country && r.country !== "Unknown" ? r.country : "";
+    if (level === "country") return country || "Unknown";
+    if (level === "region") return [region, country].filter(Boolean).join(" · ") || country || "Unknown";
+    if (!city) return [region, country].filter(Boolean).join(" · ") || "Unknown";
+    // Many countries use numeric region codes ("Singapore, 01"), and city-states
+    // repeat the city as the region. Neither adds anything — drop them.
+    const code = r.region_code || region;
+    const useful = code && !/^\d+$/.test(code) && code !== city && code !== country;
+    return [[city, useful ? code : ""].filter(Boolean).join(", "), country].filter(Boolean).join(" · ");
+  };
+
+  const renderGeoTimeline = (rows: any[], days: string[]) => {
+    const host = document.getElementById("ov-geo-timeline")!;
+    const scale = document.getElementById("ov-geo-scale")!;
+    if (!rows.length) {
+      host.innerHTML = `<p class="text-sm text-muted py-10 text-center">No located views in this range yet.</p>`;
+      scale.innerHTML = "";
+      return;
+    }
+    const steps = document.documentElement.classList.contains("dark") ? GEO_STEPS_DARK : GEO_STEPS_LIGHT;
+
+    const grid = new Map<string, Map<string, number>>();
+    for (const r of rows) {
+      const place = placeLabel(r, ovGeoLevel);
+      const day = dayKey(r.created_at);
+      if (!grid.has(place)) grid.set(place, new Map());
+      const m = grid.get(place)!;
+      m.set(day, (m.get(day) || 0) + 1);
+    }
+    const places = [...grid.entries()]
+      .map(([p, m]) => [p, [...m.values()].reduce((a, b) => a + b, 0)] as [string, number])
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12);
+    const max = Math.max(1, ...places.flatMap(([p]) => [...grid.get(p)!.values()]));
+    const bucket = (v: number) => (v <= 0 ? -1 : Math.min(steps.length - 1, Math.floor((v / max) * steps.length - 1e-9)));
+
+    const cell = 100 / Math.max(days.length, 1);
+    host.innerHTML = `<div class="min-w-[560px] space-y-1">
+      ${places.map(([place, total]) => {
+        const m = grid.get(place)!;
+        return `<div class="flex items-center gap-3">
+          <span class="w-52 shrink-0 truncate text-xs text-fg" title="${escH(place)}">${escH(place)}</span>
+          <span class="flex-1 flex gap-[2px]">
+            ${days.map((d) => {
+              const v = m.get(d) || 0;
+              const b = bucket(v);
+              const bg = b < 0 ? "transparent" : steps[b];
+              const border = b < 0 ? "border:1px solid currentColor;opacity:.14;" : "";
+              return `<i class="ov-cell block h-4 rounded-[3px]" style="width:${cell}%;background:${bg};${border}"
+                        data-place="${escH(place)}" data-day="${d}" data-v="${v}"></i>`;
+            }).join("")}
+          </span>
+          <span class="w-12 shrink-0 text-right text-xs tabular-nums text-muted">${nf(total)}</span>
+        </div>`;
+      }).join("")}
+      <div class="flex items-center gap-3 pt-1">
+        <span class="w-52 shrink-0"></span>
+        <span class="flex-1 flex justify-between text-[10px] text-muted">
+          <span>${escH(days[0]?.slice(5) ?? "")}</span><span>${escH(days[days.length - 1]?.slice(5) ?? "")}</span>
+        </span>
+        <span class="w-12 shrink-0"></span>
+      </div>
+    </div>`;
+
+    scale.innerHTML = `<span>Fewer</span>${steps
+      .map((c) => `<i class="block w-5 h-3 rounded-[3px]" style="background:${c}"></i>`)
+      .join("")}<span>More · peak ${nf(max)}/day</span>`;
+
+    // Per-cell hover: a heatmap cell is unreadable without one.
+    let tip = document.getElementById("ov-geo-tip") as HTMLElement | null;
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.id = "ov-geo-tip";
+      tip.className = "pointer-events-none fixed hidden z-50 rounded-lg border border-default bg-elevated px-2.5 py-1.5 text-[11px] shadow-lg whitespace-nowrap";
+      document.body.appendChild(tip);
+    }
+    host.querySelectorAll<HTMLElement>(".ov-cell").forEach((c) => {
+      c.addEventListener("mouseenter", (e) => {
+        tip!.innerHTML = `<div class="font-medium">${escH(c.dataset.place || "")}</div>
+          <div class="text-muted">${escH(c.dataset.day || "")} · ${escH(c.dataset.v || "0")} view(s)</div>`;
+        tip!.classList.remove("hidden");
+        tip!.style.left = `${Math.min((e as MouseEvent).clientX + 12, window.innerWidth - 220)}px`;
+        tip!.style.top = `${(e as MouseEvent).clientY + 14}px`;
+      });
+      c.addEventListener("mouseleave", () => tip!.classList.add("hidden"));
+    });
+  };
+
   const kpi = (label: string, value: string, delta: number | null, hint: string) => {
     const arrow = delta === null ? "" : delta > 0 ? "▲" : delta < 0 ? "▼" : "•";
     const tone = delta === null || delta === 0 ? "text-muted"
@@ -846,6 +969,8 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
       `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S1}"></span>Visitors</span>` +
       `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm" style="background:${S2}"></span>Pageviews</span>`;
 
+    renderGeoTimeline((pvR.length ? pvR : ceR).filter((r) => r.city || r.country), days);
+
     document.getElementById("ov-pages")!.innerHTML = barList(tally(pvR, "path", "/"));
     document.getElementById("ov-referrers")!.innerHTML = barList(tally(pvR, "referrer", "Direct"));
     document.getElementById("ov-geo")!.innerHTML = barList(
@@ -891,6 +1016,16 @@ const catalogJson = JSON.stringify(chartCatalog).replace(/</g, "\\u003c");
       btn.addEventListener("click", () => {
         ovRange = btn.dataset.range || "30";
         document.querySelectorAll(".ov-range").forEach((b) =>
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+        renderOverview();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>(".ov-geo-level").forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = "true";
+      btn.addEventListener("click", () => {
+        ovGeoLevel = (btn.dataset.geo as any) || "city";
+        document.querySelectorAll(".ov-geo-level").forEach((b) =>
           b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
         renderOverview();
       });
