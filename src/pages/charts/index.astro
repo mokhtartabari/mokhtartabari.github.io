@@ -1,34 +1,13 @@
 ---
 import BaseLayout from "~/layouts/BaseLayout.astro";
-import { vizTopics, type VizManifest } from "~/data/visualizations";
-import inflationManifest from "~/data/charts-manifest-inflation.json";
-import gdpManifest from "~/data/charts-manifest-gdp.json";
-import tradeManifest from "~/data/charts-manifest-trade.json";
-import employmentManifest from "~/data/charts-manifest-employment.json";
-import productivityManifest from "~/data/charts-manifest-productivity.json";
-import ratesManifest from "~/data/charts-manifest-rates.json";
-import housingManifest from "~/data/charts-manifest-housing.json";
-import energyManifest from "~/data/charts-manifest-energy.json";
-
-const manifests: Record<string, VizManifest> = {
-  inflation: inflationManifest as unknown as VizManifest,
-  gdp: gdpManifest as unknown as VizManifest,
-  trade: tradeManifest as unknown as VizManifest,
-  employment: employmentManifest as unknown as VizManifest,
-  productivity: productivityManifest as unknown as VizManifest,
-  rates: ratesManifest as unknown as VizManifest,
-  housing: housingManifest as unknown as VizManifest,
-  energy: energyManifest as unknown as VizManifest,
-};
+import { manifestsByTopic, chartsFor, topicsWithCharts } from "~/data/manifests";
 
 // Only surface topics that actually have charts. Placeholder topics whose
 // data pipeline hasn't produced anything yet stay hidden until their manifest
 // fills in (auto-reverses — no manual step needed).
-const visibleTopics = vizTopics.filter(
-  (t) => (manifests[t.slug]?.charts.length ?? 0) > 0,
-);
+const visibleTopics = topicsWithCharts();
 
-const totalCharts = Object.values(manifests).reduce(
+const totalCharts = Object.values(manifestsByTopic).reduce(
   (n, m) => n + m.charts.length,
   0,
 );
@@ -89,7 +68,7 @@ function fmtDate(iso: string | null) {
     <div class="grid md:grid-cols-2 gap-6">
       {
         visibleTopics.map((topic, i) => {
-          const manifest = manifests[topic.slug];
+          const manifest = manifestsByTopic[topic.slug];
           const chartCount = manifest.charts.length;
           const updated = fmtDate(manifest.updated);
           const preview = manifest.charts.slice(0, 3);

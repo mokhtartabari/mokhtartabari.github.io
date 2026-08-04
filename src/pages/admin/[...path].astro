@@ -1,14 +1,6 @@
 ---
 import BaseLayout from "~/layouts/BaseLayout.astro";
-import { site } from "~/data/site";
-import inflationManifest from "~/data/charts-manifest-inflation.json";
-import gdpManifest from "~/data/charts-manifest-gdp.json";
-import tradeManifest from "~/data/charts-manifest-trade.json";
-import employmentManifest from "~/data/charts-manifest-employment.json";
-import productivityManifest from "~/data/charts-manifest-productivity.json";
-import ratesManifest from "~/data/charts-manifest-rates.json";
-import housingManifest from "~/data/charts-manifest-housing.json";
-import energyManifest from "~/data/charts-manifest-energy.json";
+import { manifestsByTopic } from "~/data/manifests";
 
 // DEV-ONLY ROUTE. This dashboard reads subscribers, feedback and content drafts
 // using the Supabase anon key, which Astro inlines into any bundle it ships —
@@ -20,10 +12,7 @@ export const getStaticPaths = () =>
 
 // Flat catalog of every published chart — the Studio uses it to show thumbnails
 // for the model's picks and to browse/swap attachments.
-const allManifests: any[] = [
-  inflationManifest, gdpManifest, tradeManifest, employmentManifest,
-  productivityManifest, ratesManifest, housingManifest, energyManifest,
-];
+const allManifests: any[] = Object.values(manifestsByTopic);
 const chartCatalog = allManifests.flatMap((m: any) =>
   (m?.charts || []).map((c: any) => ({
     slug: c.slug, title: c.title, topic: m.topic,

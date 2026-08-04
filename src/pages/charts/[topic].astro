@@ -2,55 +2,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import BaseLayout from "~/layouts/BaseLayout.astro";
-import { vizTopics, type VizManifest, type ChartEntry } from "~/data/visualizations";
-import inflationManifest from "~/data/charts-manifest-inflation.json";
-import gdpManifest from "~/data/charts-manifest-gdp.json";
-import tradeManifest from "~/data/charts-manifest-trade.json";
-import employmentManifest from "~/data/charts-manifest-employment.json";
-import productivityManifest from "~/data/charts-manifest-productivity.json";
-import ratesManifest from "~/data/charts-manifest-rates.json";
-import housingManifest from "~/data/charts-manifest-housing.json";
-import energyManifest from "~/data/charts-manifest-energy.json";
+import { vizTopics, type ChartEntry } from "~/data/visualizations";
+import { chartsFor, manifestsByTopic, topicsWithCharts } from "~/data/manifests";
 
 export function getStaticPaths() {
   // Only build pages for topics that have charts; placeholder topics with an
   // empty manifest are skipped until their pipeline produces data.
-  const counts: Record<string, number> = {
-    inflation: (inflationManifest as unknown as VizManifest).charts.length,
-    gdp: (gdpManifest as unknown as VizManifest).charts.length,
-    trade: (tradeManifest as unknown as VizManifest).charts.length,
-    employment: (employmentManifest as unknown as VizManifest).charts.length,
-    productivity: (productivityManifest as unknown as VizManifest).charts.length,
-    rates: (ratesManifest as unknown as VizManifest).charts.length,
-    housing: (housingManifest as unknown as VizManifest).charts.length,
-    energy: (energyManifest as unknown as VizManifest).charts.length,
-  };
-  return vizTopics
-    .filter((t) => (counts[t.slug] ?? 0) > 0)
-    .map((t) => ({ params: { topic: t.slug } }));
+  return topicsWithCharts().map((t) => ({ params: { topic: t.slug } }));
 }
 
 const { topic: topicSlug } = Astro.params;
 const topic = vizTopics.find((t) => t.slug === topicSlug)!;
-
-const manifestMap: Record<string, VizManifest> = {
-  inflation: inflationManifest as unknown as VizManifest,
-  gdp: gdpManifest as unknown as VizManifest,
-  trade: tradeManifest as unknown as VizManifest,
-  employment: employmentManifest as unknown as VizManifest,
-  productivity: productivityManifest as unknown as VizManifest,
-  rates: ratesManifest as unknown as VizManifest,
-  housing: housingManifest as unknown as VizManifest,
-  energy: energyManifest as unknown as VizManifest,
-};
-const manifest = manifestMap[topicSlug!];
-const charts = manifest.charts;
+const manifest = manifestsByTopic[topicSlug!];
+const charts = chartsFor(topicSlug!);
 
 const rawCategories = [...new Set(charts.map((c) => c.category).filter((c): c is string => !!c))];
 const hasCategories = rawCategories.length > 1;
 
 // Preferred reading order for category sections/filter (unknown categories appended).
-const CATEGORY_ORDER = ["Overview", "Per Capita", "Demographics", "Provincial", "Sectors", "Industries", "Cyclical"];
+const CATEGORY_ORDER = ["Overview", "Per Capita", "Demographics", "Provincial", "Sectors",
+  "Trading Partners", "Sources of growth", "Industries", "Cyclical"];
 const catRank = (c: string) => {
   const i = CATEGORY_ORDER.indexOf(c);
   return i === -1 ? CATEGORY_ORDER.length : i;
@@ -61,8 +32,14 @@ const orderedCats = [...rawCategories].sort(
 const categories = hasCategories ? ["All", ...orderedCats] : [];
 
 // Charts grouped by category (in CATEGORY_ORDER), preserving publish.yml order within each.
+const uncategorised = hasCategories ? charts.filter((c) => !c.category) : [];
 const groups = hasCategories
-  ? orderedCats.map((cat) => ({ cat, items: charts.filter((c) => (c.category ?? "") === cat) }))
+  ? [
+      ...orderedCats.map((cat) => ({ cat, items: charts.filter((c) => (c.category ?? "") === cat) })),
+      // Without this, a chart missing `category` matches no group and silently
+      // disappears from its topic page while still being built and sitemapped.
+      ...(uncategorised.length ? [{ cat: "Other" as string | null, items: uncategorised }] : []),
+    ]
   : [{ cat: null as string | null, items: charts }];
 
 function fmtDate(iso: string | null) {
@@ -950,6 +927,28 @@ function inlineSvg(chart: ChartEntry): string | null {
       lbEmbedBtn.setAttribute("aria-expanded", "false");
     };
 
+    let lastFocused: HTMLElement | null = null;
+
+    // Tab must not walk out of an aria-modal dialog into the page behind it.
+    lb.addEventListener("keydown", (e) => {
+      if (e.key !== "Tab" || lb.classList.contains("hidden")) return;
+      const focusable = Array.from(
+        lb.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }, { signal: lbSignal });
+
     const open = (idx: number) => {
       const pool = visibleCards();
       if (!pool.length) return;
@@ -970,7 +969,12 @@ function inlineSvg(chart: ChartEntry): string | null {
       // Populate the viewer: clone the card's inline SVG (so the page's web fonts
       // apply), or a PNG <img> for dense charts. Reset to Fit on open.
       if (cardSvg) {
-        lbImg.replaceChildren(cardSvg.cloneNode(true));
+        const clone = cardSvg.cloneNode(true) as SVGElement;
+        // The accessible name sits on the card's parent div[role="img"], which
+        // is not cloned — without this the enlarged chart is unnamed.
+        clone.setAttribute("role", "img");
+        clone.setAttribute("aria-label", card.dataset.title ?? "Chart");
+        lbImg.replaceChildren(clone);
       } else if (cardImg) {
         const im = document.createElement("img");
         im.src = cardImg.src;
@@ -1047,6 +1051,11 @@ function inlineSvg(chart: ChartEntry): string | null {
       lb.classList.remove("hidden");
       lb.classList.add("flex");
       document.body.style.overflow = "hidden";
+      // Remember where focus came from so close() can put it back.
+      // NB: do NOT mark <main> inert — #lightbox is nested inside it, so that
+      // would make the dialog itself unfocusable. aria-modal + the Tab trap
+      // below are what keep focus contained.
+      if (!lastFocused) lastFocused = document.activeElement as HTMLElement | null;
       lbClose.focus();
     };
 
@@ -1061,6 +1070,8 @@ function inlineSvg(chart: ChartEntry): string | null {
       lb.classList.add("hidden");
       lb.classList.remove("flex");
       document.body.style.overflow = "";
+      lastFocused?.focus?.();
+      lastFocused = null;
     };
 
     // Download menu toggle (closes the embed menu first)
