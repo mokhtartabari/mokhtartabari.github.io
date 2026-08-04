@@ -109,13 +109,29 @@ async function syncTopic(topic, repo) {
     console.log(`✅ ${topic} manifest saved (${manifestData.charts?.length || 0} charts).`);
   } catch (err) {
     console.warn(`⚠️  Failed to fetch ${topic} manifest: ${err.message}`);
+    // CI gitignores both the manifests and public/charts, so a fresh checkout has
+    // no last-good copy and this stub silently deletes the topic from the build.
+    let stubbed = false;
     if (!fs.existsSync(manifestPath)) {
       console.log(`Writing empty stub for ${topic} manifest...`);
       fs.writeFileSync(manifestPath, JSON.stringify({ topic, updated: null, charts: [] }, null, 2));
+      stubbed = true;
     }
     const duration = (performance.now() - startTime) / 1000;
     await logPipeline(topic, 'failure', `Failed to fetch manifest: ${err.message}`, duration);
-    return;
+    return stubbed
+      ? {
+          topic,
+          severity: 'fatal',
+          reason: `manifest fetch failed (${err.message}); wrote an EMPTY stub — this topic is gone from the build`,
+        }
+      : {
+          // Only reachable locally: CI gitignores the manifests, so there is
+          // never an existing one to fall back on. Warn, don't block.
+          topic,
+          severity: 'stale',
+          reason: `manifest fetch failed (${err.message}); reusing the manifest already on disk`,
+        };
   }
 
   let downloadedCount = 0;
@@ -163,28 +179,61 @@ async function syncTopic(topic, repo) {
   const status = failedCount === 0 ? 'success' : 'failure';
   const message = `Synced ${manifestData.charts?.length || 0} charts. Downloaded ${downloadedCount} assets${failedCount > 0 ? `, ${failedCount} failed` : ''}.`;
   await logPipeline(topic, status, message, duration);
+
+  // A saved manifest plus missing files is the nastiest case: the page still
+  // renders the chart card, pointing at an asset that 404s.
+  return failedCount > 0
+    ? { topic, severity: 'fatal', reason: `${failedCount} asset(s) failed to download` }
+    : { topic, severity: 'ok', reason: null };
 }
+
+// `prebuild` passes --strict so a degraded sync fails the build instead of
+// quietly publishing a site with charts missing. `predev` leaves it off, so
+// local development still works without a GH_PAT. ALLOW_STALE_CHARTS=1 is the
+// escape hatch for deliberately building against whatever is on disk.
+const strict = process.argv.includes('--strict') && process.env.ALLOW_STALE_CHARTS !== '1';
 
 async function main() {
   const startTime = performance.now();
-  let overallSuccess = true;
-  let overallMessage = '';
+  const results = [];
 
   for (const [topic, repo] of Object.entries(repos)) {
     try {
-      await syncTopic(topic, repo);
+      results.push((await syncTopic(topic, repo)) ?? { topic, severity: 'ok', reason: null });
     } catch (err) {
-      overallSuccess = false;
-      overallMessage += `${topic} failed: ${err.message}. `;
+      results.push({ topic, severity: 'fatal', reason: `unexpected error: ${err.message}` });
     }
   }
 
+  const fatal = results.filter((r) => r.severity === 'fatal');
+  const stale = results.filter((r) => r.severity === 'stale');
   const duration = (performance.now() - startTime) / 1000;
-  if (overallSuccess) {
+
+  if (!fatal.length && !stale.length) {
     await logPipeline('all', 'success', 'All pipelines completed successfully.', duration);
-  } else {
-    await logPipeline('all', 'failure', `Pipeline run failed: ${overallMessage}`, duration);
+    return;
+  }
+
+  // Previously this branch was unreachable — syncTopic swallowed every error, so
+  // the summary row read "success" during a total outage.
+  const degraded = [...fatal, ...stale];
+  const summary = degraded.map((f) => `${f.topic}: ${f.reason}`).join('; ');
+  await logPipeline('all', 'failure', `Pipeline run degraded — ${summary}`, duration);
+
+  console.error(`\n[fetch-data] ${degraded.length}/${results.length} topic(s) degraded:`);
+  for (const f of fatal) console.error(`  ✗ ${f.topic} — ${f.reason}`);
+  for (const f of stale) console.warn(`  ⚠ ${f.topic} — ${f.reason}`);
+
+  if (fatal.length && strict) {
+    console.error(
+      '\n[fetch-data] Refusing to build: the chart sync lost data that is not on disk.\n' +
+      '             Set ALLOW_STALE_CHARTS=1 to build anyway.\n'
+    );
+    process.exitCode = 1;
   }
 }
 
-main().catch(console.error);
+main().catch((err) => {
+  console.error('[fetch-data] Fatal:', err);
+  process.exitCode = 1;
+});
