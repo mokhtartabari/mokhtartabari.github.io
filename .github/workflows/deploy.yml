@@ -20,7 +20,10 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # Deployments must finish. Several topics dispatching charts-updated together
+  # used to cancel each other mid-deploy, which is the likeliest source of the
+  # intermittent Pages failures the retry below papers over.
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -35,11 +38,14 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version-file: ".nvmrc"
           cache: "npm"
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Typecheck
+        run: npx astro check
 
       - name: Build site (includes fetching data)
         env:
@@ -54,6 +60,21 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run build:cv
+
+      # prebuild already fails on a degraded sync (scripts/fetch-data.mjs
+      # --strict). This catches the case it cannot see: an upstream manifest
+      # that fetches fine but has gone empty or truncated. 70 charts as of
+      # 2026-08; the floor is deliberately slack so it only trips on collapse.
+      - name: Assert the charts build is not gutted
+        env:
+          MIN_CHARTS: "50"
+        run: |
+          n=$(find public/charts -name '*.png' | wc -l | tr -d ' ')
+          echo "chart PNGs: $n (floor $MIN_CHARTS)"
+          if [ "$n" -lt "$MIN_CHARTS" ]; then
+            echo "::error::Only $n chart PNGs (expected ~70) — refusing to deploy a gutted site."
+            exit 1
+          fi
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
